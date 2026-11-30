@@ -165,3 +165,42 @@ describe('TimelineChart refreshes', () => {
     expect(t.tip()).toContain('cmd-a9');
   });
 });
+
+describe('pane rows', () => {
+  it('mark a new window and tell a reused pane place apart by the pane id', () => {
+    const group = { key: 'tmux:h1/1:2/$0', kind: 'tmux' as const, label: 'shs', host: 'h1' };
+    const pane = (key: string, window: string, name: string, index: string, id: string): TimelineRow => ({
+      ...row(key, A, []),
+      label: `${window} ${name} · ${index}`,
+      group,
+      tmux: { server: '1:2', session_id: '$0', session: 'shs', window, window_name: name, pane: id, pane_index: index },
+    });
+    const target = document.createElement('div');
+    document.body.append(target);
+    const c = mount(TimelineChart, {
+      target,
+      props: {
+        timeline: timeline([pane('p1', '0', 'zsh', '0', '%1'), pane('p2', '0', 'zsh', '0', '%5'), pane('p3', '1', 'vim', '0', '%6')]),
+        utc: true,
+        collapse: true,
+        now: 2000,
+        selected: null,
+        receivedAt: 0,
+        onopen: () => {},
+        onopensession: () => {},
+        onzoom: () => {},
+      },
+    });
+    flushSync();
+    cleanup = () => {
+      unmount(c);
+      target.remove();
+    };
+    const label = (k: string) => target.querySelector(`[data-testid="tl-row"][data-key="${k}"]`)!;
+    const paneId = (k: string) => label(k).querySelector('[data-testid="tl-pane-id"]')?.textContent ?? null;
+    expect([paneId('p1'), paneId('p2'), paneId('p3')]).toEqual(['%1', '%5', null]);
+    expect(['p1', 'p2', 'p3'].map((k) => label(k).classList.contains('newwin'))).toEqual([false, false, true]);
+    expect(label('p1').getAttribute('title')).toBe('tmux session shs, window 0 (zsh), pane 0 (%1) · alice@h1');
+    expect(target.querySelector('.corner-hint')?.textContent).toBe('window name · pane');
+  });
+});

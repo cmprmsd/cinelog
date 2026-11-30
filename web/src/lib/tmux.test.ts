@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TmuxLocation } from './api/types';
-import { paneLabel, shellLabel, tmuxSessionLabel, whereLabel, windowLabel } from './tmux';
+import { locationLabel, locationTitle, paneLabel, shellLabel, tmuxSessionLabel, whereLabel, windowLabel } from './tmux';
 
 const none: TmuxLocation = { server: null, session_id: null, session: null, window: null, window_name: null, pane: null, pane_index: null };
 
@@ -23,5 +23,14 @@ describe('tmux labels', () => {
   it('names a shell outside tmux by holder and terminal', () => {
     expect(whereLabel({ tmux: none, holder_comm: 'sshd-session', tty: '/dev/pts/7' })).toBe('sshd-session pts/7');
     expect(shellLabel({ holder_comm: null, tty: null })).toBe('');
+  });
+
+  it('spells out a location for search hits and tooltips', () => {
+    const t = { session: 'work', window: '0', window_name: 'zsh', pane: '%3', pane_index: '1' };
+    expect(locationLabel(t)).toBe('work › 0 zsh · 1');
+    expect(locationTitle(t)).toBe('tmux session work, window 0 (zsh), pane 1 (%3)');
+    const bare = { session: null, window: null, window_name: null, pane: '%3', pane_index: null };
+    expect(locationLabel(bare)).toBe('tmux › %3');
+    expect(locationTitle(bare)).toBe('tmux, pane %3');
   });
 });

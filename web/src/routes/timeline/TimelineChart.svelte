@@ -5,6 +5,7 @@
   // Keyboard (chart focused): arrows move between commands, Enter opens.
   import type { Scope, Timeline, TimelineBlock } from '../../lib/api/types';
   import { fmtDuration, fmtTs, oneLine } from '../../lib/format';
+  import { locationTitle } from '../../lib/tmux';
   import {
     annotationColor,
     activityRuns,
@@ -29,6 +30,7 @@
     markLink,
     maxDensity,
     nearestBlock,
+    paneHints,
     ROW_H,
     rowAt,
     sessionMap,
@@ -100,6 +102,17 @@
 
   /** Where the opened command is drawn. */
   const selectedAt = $derived(locateBlock(lay, selected));
+
+  /** Window dividers, and pane ids where a closed pane's place was reused. */
+  const hints = $derived(paneHints(lay));
+  const hasPanes = $derived(timeline.group === 'user' && lay.rows.some((r) => r.row.tmux.pane && r.row.depth === 0));
+
+  function rowTitle(row: Timeline['lanes'][number]['rows'][number]): string {
+    const who = `${row.user}@${row.host}`;
+    if (row.depth > 0) return `nested shell: ${who}${row.tty ? ` ${row.tty}` : ''}`;
+    if (row.tmux.pane) return `${locationTitle({ ...row.tmux })} · ${who}`;
+    return `${who}${row.tty ? ` ${row.tty}` : ''}${row.holder_comm ? ` (${row.holder_comm})` : ''}`;
+  }
 
   // ---------------------------------------------------------------- render time
 
@@ -369,7 +382,11 @@
   data-to={timeline.to}
 >
   <div class="grid">
-    <div class="corner"></div>
+    <div class="corner">
+      {#if hasPanes}<span class="corner-hint" title="tmux pane rows: the window's index and name, then the pane's index in that window"
+          >window name · pane</span
+        >{/if}
+    </div>
     <svg class="axis" width={scale.width} height={AXIS_H} aria-hidden="true">
       {#each scale.breaks() as b (b.from)}
         <g class="break">
@@ -416,9 +433,10 @@
               class="row-label"
               class:grouped={r.row.group !== null && lane.items[0]?.kind === 'group'}
               class:nested={r.row.depth > 0}
+              class:newwin={hints.newWindow.has(r.row.key)}
               style:height={`${ROW_H}px`}
               style:--depth={r.row.depth}
-              title={`${r.row.depth > 0 ? 'nested shell: ' : ''}${r.row.user}@${r.row.host}${r.row.tmux.pane ? ` tmux pane ${r.row.tmux.pane}` : ''}${r.row.tty ? ` ${r.row.tty}` : ''}${r.row.holder_comm ? ` (${r.row.holder_comm})` : ''}`}
+              title={rowTitle(r.row)}
               data-testid="tl-row"
               data-key={r.row.key}
               data-depth={r.row.depth}
@@ -427,6 +445,7 @@
               {#if r.row.depth > 0}<span class="nest" aria-hidden="true">↳</span>{/if}
               {#if r.live}<span class="live-dot" aria-label="live"></span>{/if}
               <span class="row-name">{r.row.label}</span>
+              {#if hints.repeated.has(r.row.key)}<span class="pane-id" data-testid="tl-pane-id">{r.row.tmux.pane}</span>{/if}
             </div>
           {/if}
         {/each}
@@ -481,6 +500,7 @@
               {/each}
             {/if}
             <line class="row-line" x1="0" x2={scale.width} y1={ROW_H - 0.5} y2={ROW_H - 0.5} />
+            {#if hints.newWindow.has(r.row.key)}<line class="window-line" x1="0" x2={scale.width} y1="0.5" y2="0.5" />{/if}
             {#each marks[r.index]! as m, mi (mi)}
               {#if !m.point}
                 <rect
@@ -613,6 +633,26 @@
   .corner {
     left: 0;
     z-index: 3;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 0.5rem 0.25rem;
+  }
+  .corner-hint {
+    font-family: var(--mono);
+    font-size: 0.72em;
+    color: var(--fg-muted);
+    white-space: nowrap;
+  }
+  .row-label.newwin {
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--fg-muted) 55%, transparent);
+  }
+  .window-line {
+    stroke: color-mix(in srgb, var(--fg-muted) 55%, transparent);
+  }
+  .pane-id {
+    flex: none;
+    font-size: 0.9em;
+    opacity: 0.75;
   }
   .axis {
     display: block;

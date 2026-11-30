@@ -310,7 +310,16 @@ cmd_seq: number | null,
 /**
  * Seek position: the command start, or the output chunk's first write.
  */
-t: number, ts: number, user: string, host: string, pane: string | null, tmux_session: string | null, exit: number | null, cwd: string | null, typed: string | null, 
+t: number, ts: number, user: string, host: string, 
+/**
+ * tmux pane id (`%3`).
+ */
+pane: string | null, tmux_session: string | null, 
+/**
+ * The pane's window index and latest name, and its index in the window (as tmux shows
+ * them). Absent from older servers.
+ */
+window: string | null, window_name: string | null, pane_index: string | null, exit: number | null, cwd: string | null, typed: string | null, 
 /**
  * Command hits: `typed` with the matches marked. Output hits: text around the first
  * match. Never empty.

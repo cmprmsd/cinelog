@@ -33,6 +33,21 @@ export function whereLabel(s: Pick<Session, 'tmux' | 'holder_comm' | 'tty'>): st
   return shellLabel(s);
 }
 
+type Located = Pane & { session: string | null };
+
+/** `<session> › <window> <window name> · <pane>` of a pane whose session is known by name. */
+export function locationLabel(t: Located): string {
+  return `${t.session ?? 'tmux'} › ${paneLabel(t)}`;
+}
+
+/** Spelled out for a tooltip: `tmux session work, window 0 (zsh), pane 1 (%3)`. */
+export function locationTitle(t: Located): string {
+  const parts = [t.session ? `tmux session ${t.session}` : 'tmux'];
+  if (t.window) parts.push(`window ${t.window}${t.window_name ? ` (${t.window_name})` : ''}`);
+  parts.push(t.pane_index ? `pane ${t.pane_index}${t.pane ? ` (${t.pane})` : ''}` : `pane ${t.pane ?? '?'}`);
+  return parts.join(', ');
+}
+
 /** A shell outside tmux: `<holder> <tty>`. */
 export function shellLabel(s: Pick<Session, 'holder_comm' | 'tty'>): string {
   return [s.holder_comm, s.tty?.replace(/^\/dev\//, '')].filter(Boolean).join(' ');

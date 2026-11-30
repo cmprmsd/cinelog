@@ -79,6 +79,38 @@ export interface Layout {
   rowBySession: Map<string, number>;
 }
 
+export interface PaneHints {
+  /** Pane rows that start another window of their tmux session (a divider above). */
+  newWindow: Set<string>;
+  /** Pane rows whose label repeats in their group: a closed pane's place was reused. */
+  repeated: Set<string>;
+}
+
+/** Row keys of [`PaneHints`]; nested rows are left out and do not break a window's run. */
+export function paneHints(lay: Layout): PaneHints {
+  const newWindow = new Set<string>();
+  const repeated = new Set<string>();
+  for (const lane of lay.lanes) {
+    const byLabel = new Map<string, string[]>();
+    let prev: TimelineRow | null = null;
+    for (const item of lane.items) {
+      if (item.kind === 'group') {
+        prev = null;
+        continue;
+      }
+      const row = item.row.row;
+      if (row.depth > 0 || !row.tmux.pane) continue;
+      // Only within a tmux session's group (`group=user`); with `group=pane` rows are people.
+      if (prev && row.group && prev.group?.key === row.group.key && prev.tmux.window !== row.tmux.window) newWindow.add(row.key);
+      const k = `${row.group?.key ?? ''}|${row.label}`;
+      byLabel.set(k, [...(byLabel.get(k) ?? []), row.key]);
+      prev = row;
+    }
+    for (const keys of byLabel.values()) if (keys.length > 1) for (const k of keys) repeated.add(k);
+  }
+  return { newWindow, repeated };
+}
+
 export function groupId(laneKey: string, groupKey: string): string {
   return `${laneKey}\u0000${groupKey}`;
 }

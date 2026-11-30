@@ -265,6 +265,31 @@ async fn forget_forms_and_effects() {
     );
 }
 
+#[tokio::test]
+async fn search_hits_name_their_tmux_window_and_pane() {
+    let kit = Kit::new(8);
+    gap_fixture(&kit);
+    let hit = &kit.json("/search?q=file-a&in=out").await["hits"][0];
+    assert_eq!(hit["tmux_session"], "w");
+    assert_eq!(hit["window"], "1");
+    assert_eq!(hit["window_name"], "echo secret-token", "the latest name");
+    assert_eq!(hit["pane_index"], "0");
+    assert_eq!(hit["pane"], "%3");
+
+    // The window was named after a command that is then forgotten: no hit of that session
+    // shows a window name any more.
+    let (status, _) = kit
+        .post("/forget", &json!({"session_uuid": uuid(5), "cmd_seq": 2}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let hit = &kit.json("/search?q=file-a&in=out").await["hits"][0];
+    assert_eq!(hit["window_name"], Value::Null);
+    assert_eq!(
+        (hit["window"].as_str(), hit["pane_index"].as_str()),
+        (Some("1"), Some("0"))
+    );
+}
+
 /// Session 5: `ls`, an hour of idle background output (unattributed), a leading-space
 /// command (`skip` marker, no command row) and `echo secret-token`, with tmux window names
 /// before the first and inside the last command.

@@ -537,8 +537,17 @@ pub struct SearchHit {
     pub ts: Seconds,
     pub user: String,
     pub host: String,
+    /// tmux pane id (`%3`).
     pub pane: Option<String>,
     pub tmux_session: Option<String>,
+    /// The pane's window index and latest name, and its index in the window (as tmux shows
+    /// them). Absent from older servers.
+    #[serde(default)]
+    pub window: Option<String>,
+    #[serde(default)]
+    pub window_name: Option<String>,
+    #[serde(default)]
+    pub pane_index: Option<String>,
     pub exit: Option<i32>,
     pub cwd: Option<String>,
     pub typed: Option<String>,

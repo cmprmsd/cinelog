@@ -8,6 +8,7 @@
   import { prefs } from '../prefs.svelte';
   import { flattenRows, scrollToRow, visibleRange, type HitGroup } from '../results';
   import { isPlainClick, sessionHref } from '../route';
+  import { locationLabel, locationTitle } from '../tmux';
   import Snippet from './Snippet.svelte';
 
   interface Props {
@@ -112,7 +113,10 @@
           <span class="meta">
             <time datetime={new Date(h.ts * 1000).toISOString()}>{fmtTs(h.ts, prefs.utc)}</time>
             <span>{h.user}@{h.host}</span>
-            {#if h.pane}<span class="muted">{h.tmux_session ? `${h.tmux_session} ` : ''}{h.pane}</span>{/if}
+            {#if h.pane}
+              {@const at = { ...h, session: h.tmux_session }}
+              <span class="where" title={locationTitle(at)} data-testid="hit-pane"><span class="kind">tmux</span>{locationLabel(at)}</span>
+            {/if}
             <span class={`exit ${exitClass(h.exit)}`} title="exit status">{h.exit ?? '?'}</span>
             {#if h.approx}<span class="badge approx" title="approximate boundaries (legacy import)">approx</span>{/if}
             {#if h.legacy}<span class="badge legacy">legacy</span>{/if}
@@ -216,6 +220,23 @@
   }
   .meta time {
     font-family: var(--mono);
+  }
+  .where {
+    display: inline-flex;
+    gap: 0.3rem;
+    align-items: baseline;
+    min-width: 0;
+    max-width: 22rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 0.4rem;
+    border-radius: var(--radius);
+    background: var(--accent-soft);
+    color: var(--fg);
+  }
+  .where .kind {
+    color: var(--fg-muted);
+    font-size: 0.9em;
   }
   .typed {
     overflow: hidden;

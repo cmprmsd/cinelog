@@ -77,12 +77,18 @@ pub(crate) fn search(ctx: &WebContext, p: &SearchParams) -> Result<SearchRespons
     let page = db::searcher(ctx)?.search(&q)?;
     let uuids: Vec<&str> = page.hits.iter().map(|h| h.session_uuid.as_str()).collect();
     let context = IndexDb::open(ctx)?.hit_context(&uuids)?;
+    let forgets = db::Forgets::load(ctx)?;
     let hits = page
         .hits
         .iter()
         .map(|h| {
-            let (pane, tmux_session, legacy) = context.get(&h.session_uuid).cloned().unwrap_or_default();
-            hit(h, &q, pane, tmux_session, legacy)
+            let mut c = context.get(&h.session_uuid).cloned().unwrap_or_default();
+            // tmux names a window after the command in it, and the session keeps the latest
+            // name: with anything forgotten in the session it may be a forgotten command.
+            if !forgets.rows(&h.session_uuid).is_empty() {
+                c.window_name = None;
+            }
+            hit(h, &q, c)
         })
         .collect();
     Ok(SearchResponse {
@@ -93,13 +99,7 @@ pub(crate) fn search(ctx: &WebContext, p: &SearchParams) -> Result<SearchRespons
     })
 }
 
-fn hit(
-    h: &im::SearchHit,
-    q: &SearchQuery,
-    pane: Option<String>,
-    tmux_session: Option<String>,
-    legacy: bool,
-) -> SearchHit {
+fn hit(h: &im::SearchHit, q: &SearchQuery, ctx: db::HitContext) -> SearchHit {
     let (id, mut snippet) = match h.kind {
         im::HitKind::Command => (
             format!("c:{}", h.id),
@@ -125,8 +125,11 @@ fn hit(
         ts: h.ts,
         user: h.user.clone(),
         host: h.host.clone(),
-        pane,
-        tmux_session,
+        pane: ctx.pane,
+        tmux_session: ctx.tmux_session,
+        window: ctx.window,
+        window_name: ctx.window_name,
+        pane_index: ctx.pane_index,
         exit: h.exit,
         cwd: h.cwd.clone(),
         typed: h.typed.clone(),
@@ -134,7 +137,7 @@ fn hit(
         chunk_kind: h.chunk_kind.map(Into::into),
         approx: h.approx,
         confidence: h.confidence,
-        legacy,
+        legacy: ctx.legacy,
         // The searcher reads them from meta.db with the page.
         tags: h.tags.clone(),
     }

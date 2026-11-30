@@ -201,7 +201,16 @@ impl SessionCursor {
 }
 
 /// `(tmux pane, tmux session name, legacy)` of a session.
-pub(crate) type HitContext = (Option<String>, Option<String>, bool);
+/// What a search hit shows about its session besides the index row.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HitContext {
+    pub pane: Option<String>,
+    pub tmux_session: Option<String>,
+    pub window: Option<String>,
+    pub window_name: Option<String>,
+    pub pane_index: Option<String>,
+    pub legacy: bool,
+}
 
 /// What an annotation context shows of its session.
 #[derive(Debug, Clone, PartialEq)]
@@ -341,15 +350,25 @@ impl IndexDb {
     /// `(pane, tmux session name, legacy)` of the given sessions (search hit enrichment).
     pub fn hit_context(&self, uuids: &[&str]) -> DbResult<HashMap<String, HitContext>> {
         let mut out = HashMap::new();
-        let mut st = self
-            .conn
-            .prepare_cached("SELECT tmux_pane, tmux_session, legacy FROM sessions WHERE uuid = ?1")?;
+        let mut st = self.conn.prepare_cached(
+            "SELECT tmux_pane, tmux_session, tmux_window, tmux_window_name, tmux_pane_index, legacy
+             FROM sessions WHERE uuid = ?1",
+        )?;
         for u in uuids {
             if out.contains_key(*u) {
                 continue;
             }
             if let Some(v) = st
-                .query_row([u], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .query_row([u], |r| {
+                    Ok(HitContext {
+                        pane: r.get(0)?,
+                        tmux_session: r.get(1)?,
+                        window: r.get(2)?,
+                        window_name: r.get(3)?,
+                        pane_index: r.get(4)?,
+                        legacy: r.get(5)?,
+                    })
+                })
                 .optional()?
             {
                 out.insert((*u).to_owned(), v);
