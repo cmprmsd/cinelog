@@ -92,13 +92,14 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (search)
 _arguments "${_arguments_options[@]}" : \
-'--user=[]:USER:_default' \
+'--user=[The user a command ran as, or the person behind the shell (the member a team root shell is attributed to)]:USER:_default' \
 '--host=[]:HOST:_default' \
 '--since=[Not before\: a date/time (\`2026-11-01\`, \`2026-11-01T14\:00\`) or an age (\`2d\`, \`3h\`)]:WHEN:_default' \
 '--until=[Not after\: same forms as --since]:WHEN:_default' \
 '--exit=[Exit status\: a number, \`ok\` or \`fail\`]:STATUS:_default' \
 '--cwd=[Commands run in this directory or below it (\`.\` is the current one)]:DIR:_default' \
 '--pane=[tmux pane id (e.g. \`%3\`)]:PANE:_default' \
+'--command=[Only commands whose text contains TEXT (case-insensitive), and their output; e.g. \`--out --command '\''ssh db1'\'' error\` searches what an ssh session printed]:TEXT:_default' \
 '*--tag=[Only commands and output an annotation with this tag is attached to; repeat or separate with commas\: one annotation must carry all of them]:TAG:_default' \
 '--limit=[Maximum number of results]:LIMIT:_default' \
 '(--out)-a[Also search command output]' \
@@ -270,7 +271,7 @@ _arguments "${_arguments_options[@]}" : \
 ;;
 (team-login)
 _arguments "${_arguments_options[@]}" : \
-'--url=[Team server URL (default\: https\://<this host>\:10000)]:URL:_default' \
+'--url=[Team server URL (default\: https\://<this host'\''s uplink address, else name>\:10000)]:URL:_default' \
 '--fingerprint=[Expected certificate fingerprint (as \`cinelog tls show\` prints it on the server); without it the server'\''s certificate is shown and must be confirmed at the terminal before the token is sent]:SHA256:_default' \
 '-h[Print help]' \
 '--help[Print help]' \
