@@ -13,6 +13,7 @@
   import { prefs } from '../../lib/prefs.svelte';
   import { isUuid, sessionHref } from '../../lib/route';
   import { router } from '../../lib/router.svelte';
+  import { filterTimeline } from './filter';
   import TimelineChart from './TimelineChart.svelte';
   import {
     DAY,
@@ -22,6 +23,7 @@
     panWindow,
     viewFromQuery,
     viewToQuery,
+    withFilter,
     withOpen,
     zoomWindow,
     type TimelineView,
@@ -171,7 +173,31 @@
 
   const selected = $derived(openUuid && openCmd !== null ? { session: openUuid, seq: openCmd } : null);
 
-  const rows = $derived(data ? data.lanes.reduce((n, l) => n + l.rows.length, 0) : 0);
+  // ---------------------------------------------------------------- live command filter
+
+  const FILTER_DEBOUNCE_MS = 150;
+
+  /** The applied filter: `filter=` in the URL, written once typing pauses. */
+  const filterText = $derived(router.query.get('filter') ?? '');
+  /** What the input shows: follows the URL, overridden while typing. */
+  let filterInput = $derived(filterText);
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  const filtered = $derived(data ? filterTimeline(data, filterText) : null);
+  const chart = $derived(filtered?.timeline ?? data);
+
+  function typeFilter(v: string): void {
+    filterInput = v;
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => router.setQuery(withFilter(router.query, v), { replace: true }), FILTER_DEBOUNCE_MS);
+  }
+
+  // A filter that changes from outside (back/forward) cancels the pending write.
+  $effect(() => {
+    void filterText;
+    return () => clearTimeout(filterTimer);
+  });
+
+  const rows = $derived(chart ? chart.lanes.reduce((n, l) => n + l.rows.length, 0) : 0);
   const windowText = $derived(shown ? `${fmtTs(shown.from, prefs.utc)} – ${fmtTs(shown.to, prefs.utc)}` : '');
 </script>
 
@@ -198,11 +224,30 @@
       </label>
       <label class="collapse"><input type="checkbox" bind:checked={collapse} /> collapse idle</label>
     </div>
+    <label class="filter" title="Show only the commands whose first line contains this (case-insensitive), and their rows">
+      <span class="sr-only">Filter commands</span>
+      <input
+        type="search"
+        placeholder="Filter commands…"
+        value={filterInput}
+        oninput={(e) => typeFilter(e.currentTarget.value)}
+        spellcheck="false"
+        autocomplete="off"
+        data-testid="tl-filter"
+      />
+    </label>
     <p class="summary" aria-live="polite" data-testid="tl-summary">
       <span>{windowText} <span class="tz">{tzLabel(prefs.utc)}</span></span>
       {#if data}
-        <span>{data.commands} commands in {rows} {rows === 1 ? 'row' : 'rows'}</span>
+        {#if filtered}
+          <span data-testid="tl-filter-count"
+            >{filtered.matched} of {data.commands} commands match, in {rows} {rows === 1 ? 'row' : 'rows'}</span
+          >
+        {:else}
+          <span>{data.commands} commands in {rows} {rows === 1 ? 'row' : 'rows'}</span>
+        {/if}
         {#if data.aggregated && data.bin_secs}<span class="badge">density, {fmtDuration(data.bin_secs)} bins</span>{/if}
+        {#if data.aggregated && filterText.trim()}<span class="muted">too many commands to filter: zoom in</span>{/if}
       {/if}
       {#if loading}<span class="muted">loading…</span>{/if}
     </p>
@@ -229,12 +274,17 @@
   </div>
 
   <div class="chart">
-    {#if data}
+    {#if data && chart}
       {#if data.lanes.length === 0}
         <p class="empty" data-testid="tl-empty">No recorded sessions in this window.</p>
       {:else}
+        <!-- An empty filter result keeps the chart mounted: its folded groups and scroll stay. -->
+        {#if chart.lanes.length === 0}
+          <p class="empty" data-testid="tl-empty">No command in this window contains “{filterText.trim()}”.</p>
+        {/if}
         <TimelineChart
-          timeline={data}
+          timeline={chart}
+          source={data}
           utc={prefs.utc}
           {collapse}
           {now}
@@ -291,6 +341,10 @@
     flex-wrap: wrap;
     gap: 0.35rem;
     align-items: center;
+  }
+  .filter input {
+    width: 14rem;
+    max-width: 100%;
   }
   .group label,
   .collapse {

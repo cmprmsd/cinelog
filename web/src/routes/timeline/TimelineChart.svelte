@@ -57,8 +57,10 @@
     onzoom: (from: number, to: number) => void;
     /** This server's scope: a nested child of the other scope opens on its own server. */
     scope?: Scope | null;
+    /** The unfiltered response when `timeline` is a filtered copy: typing focus needs every row. */
+    source?: Timeline;
   }
-  let { timeline, utc, collapse, now, selected, receivedAt, onopen, onopensession, onzoom, scope = null }: Props = $props();
+  let { timeline, utc, collapse, now, selected, receivedAt, onopen, onopensession, onzoom, scope = null, source }: Props = $props();
 
   const AXIS_H = 30;
   const BRUSH_MIN_PX = 5;
@@ -88,7 +90,7 @@
       : lay.rows.map(() => [] as DensityBar[]),
   );
   /** The row each person was typing in, per activity bin. */
-  const focus = $derived(focusRows(timeline));
+  const focus = $derived(focusRows(source ?? timeline));
   // The strip shares the bottom of a row with the density bars, so it is left out when aggregated.
   const activity = $derived(
     lay.rows.map((r) => (timeline.aggregated ? [] : activityRuns(r.row, focus.get(r.row.user), timeline.activity_bin_secs, scale))),
@@ -101,9 +103,13 @@
 
   // ---------------------------------------------------------------- render time
 
+  // Once per response: a filter redraw is not a render of what arrived.
+  let measuredFor = -1;
   $effect(() => {
     void runs;
     void bars;
+    if (receivedAt === measuredFor) return;
+    measuredFor = receivedAt;
     renderMs = Math.round(performance.now() - receivedAt);
   });
 

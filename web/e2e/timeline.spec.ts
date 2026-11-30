@@ -73,6 +73,28 @@ test.describe('timeline', () => {
     await expect(page.getByTestId('tl-summary')).toContainText('in 5 rows');
   });
 
+  test('a live filter narrows the commands and their rows', async ({ page }) => {
+    await page.goto('/timeline');
+    const rows = page.getByTestId('tl-row');
+    await expect(rows).toHaveCount(5);
+    const filter = page.getByTestId('tl-filter');
+    await filter.fill('ID');
+    await expect(page).toHaveURL(/filter=ID/);
+    // The nested sudo shell ran `id`; the row it is nested in stays, without commands.
+    await expect(rows).toHaveCount(2);
+    await expect(page.locator(`[data-testid="tl-row"][data-key="${PANE1}/nested:root"]`)).toHaveAttribute('data-blocks', '1');
+    await expect(page.locator(`[data-testid="tl-row"][data-key="${PANE1}"]`)).toHaveAttribute('data-blocks', '0');
+    await expect(page.getByTestId('tl-filter-count')).toContainText('1 of');
+    await page.getByTestId('tl-zoom-out').click();
+    await expect(page).toHaveURL(/from=.*filter=ID|filter=ID.*from=/);
+    await expect(filter).toHaveValue('ID');
+    await filter.fill('no such command');
+    await expect(page.getByTestId('tl-empty')).toContainText('no such command');
+    await filter.fill('');
+    await expect(rows).toHaveCount(5);
+    await expect(page).not.toHaveURL(/filter=/);
+  });
+
   test('a tmux session folds, and the pause of the shell that attached to it points to its panes', async ({ page }) => {
     // The ssh login attached to the tmux session `work` for a while.
     await page.route('**/api/timeline*', async (route) => {

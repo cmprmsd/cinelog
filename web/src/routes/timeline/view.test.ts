@@ -9,6 +9,7 @@ import {
   panWindow,
   viewFromQuery,
   viewToQuery,
+  withFilter,
   withOpen,
   zoomWindow,
 } from './view';
@@ -37,6 +38,9 @@ describe('timeline view in the URL', () => {
     expect(withOpen(q('from=1&to=2'), 'u1', 3).toString()).toBe('from=1&to=2&open=u1&cmd=3');
     expect(withOpen(q('open=u1&cmd=3'), 'u2', null).toString()).toBe('open=u2');
     expect(withOpen(q('open=u1&cmd=3&group=pane'), null, 4).toString()).toBe('group=pane');
+    expect(withFilter(q('from=1&to=2'), 'ssh db').toString()).toBe('from=1&to=2&filter=ssh+db');
+    expect(withFilter(q('filter=x&open=u1'), '').toString()).toBe('open=u1');
+    expect(viewToQuery(viewFromQuery(q('filter=x')), q('filter=x')).get('filter')).toBe('x');
   });
 });
 

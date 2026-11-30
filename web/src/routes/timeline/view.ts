@@ -94,6 +94,14 @@ export function dayOf(ts: number, utc: boolean): string {
     : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** `query` with the live command filter `filter=` set, or removed when empty. */
+export function withFilter(query: URLSearchParams, filter: string): URLSearchParams {
+  const sp = new URLSearchParams(query);
+  if (filter) sp.set('filter', filter);
+  else sp.delete('filter');
+  return sp;
+}
+
 /** The query with the opened session (`open`, `cmd`) set, or removed for `uuid = null`. */
 export function withOpen(query: URLSearchParams, uuid: string | null, cmd: number | null): URLSearchParams {
   const sp = new URLSearchParams(query);
