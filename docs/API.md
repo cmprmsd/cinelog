@@ -21,6 +21,16 @@ record how the SPA and the server are wired, for contributors. Security backgrou
   is v6-only). `auto` is 10000 (TEAM) or `10000 + uid` (PERSONAL; hashed into 40000–59999
   above 65535); when taken, the next 16 ports are tried. The chosen port is persisted in
   meta.db `settings.port` and written to `server.json` with the URL and fingerprint.
+- **URL host:** the first `server.hostnames` entry; else the source address of the default
+  route (IPv4 first) when it is a stable address (see below) and a listener serves it, else
+  the first specific `server.bind` address, either only if the certificate names it and no
+  `server.tls_cert` is set; else the hostname. It is chosen at server start. `install` and
+  `token team-login` print the same.
+- **Plain HTTP** on the port gets `307` to the same path and query over `https://`, with
+  `Connection: close`: to the request's host and port when the Host check allows the host
+  (port forwards keep working), else to the URL host on the port connected to. Nothing else
+  is served over plain HTTP. A connection that sends neither a TLS handshake nor an HTTP
+  request head (at most 8 KiB) within 10 s is closed.
 - **Certificate:** self-signed (or `server.tls_cert`/`tls_key`), valid for exactly 825 days
   (notAfter − notBefore, Apple's limit; notBefore is yesterday to allow for clock skew).
   The SANs are the host names, `server.hostnames` and the *stable* local IPs only: IPv6

@@ -17,7 +17,7 @@ use cinelog_core::paths::{EnvSnapshot, Paths, SystemRoot};
 use cinelog_core::server::ServerInfo;
 use cinelog_core::{Config, Scope};
 use cinelog_index::model::{DbPaths, settings_keys};
-use cinelog_web::server::BindSpec;
+use cinelog_web::server::{BindSpec, url_host};
 use fsutil::{Outcome, pretty};
 
 use crate::cli::InstallArgs;
@@ -106,7 +106,7 @@ impl fmt::Display for Steps {
 
 /// The web UI's address: the running server's, else the one it will bind (a port in
 /// `server.bind`, the port it persisted, the old viewer's port, else the `auto` port of
-/// §7.1) on its first `server.hostnames` entry or this host's name. Members cannot read
+/// §7.1) on the host `server::url_host` picks. Members cannot read
 /// root's `server.json`, and the personal server may still be starting, so the install
 /// prints this.
 pub fn web_url(cfg: &Config, paths: &Paths, scope: Scope, uid: u32, legacy_port: Option<u16>) -> String {
@@ -118,13 +118,8 @@ pub fn web_url(cfg: &Config, paths: &Paths, scope: Scope, uid: u32, legacy_port:
         .or_else(|| persisted_port(&DbPaths::in_dir(&paths.db_dir).meta))
         .or_else(|| old_server::persisted_port(legacy_port, &paths.migrated_port_file()))
         .unwrap_or_else(|| cinelog_core::server::auto_port(scope, uid));
-    let host = cfg
-        .server
-        .hostnames
-        .first()
-        .cloned()
-        .unwrap_or_else(cinelog_core::paths::hostname);
-    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    // A self-signed certificate names the stable address `url_host` picks.
+    let host = url_host(&cfg.server, &cinelog_core::paths::hostname(), |_| true);
     format!("https://{host}:{port}")
 }
 

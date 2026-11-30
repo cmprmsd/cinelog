@@ -77,6 +77,7 @@ tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 async-stream = "0.3"
 bytes = "1"
+httparse = "1.10"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["set-header", "trace"] }
 ts-rs = { version = "12", features = ["serde-json-impl", "uuid-impl"] }

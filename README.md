@@ -278,7 +278,7 @@ The most useful keys:
 | `shell.motd`, `shell.banners`, `shell.title`, `shell.title_link` | `true`, `true`, `true`, `false` | Prompt-side extras; `title_link` puts the session URL into the window title |
 | `server.autostart` | `"auto"` | `auto` (systemd unit, else started by the recorder), `systemd`, `shell` or `off` |
 | `server.bind` | `["0.0.0.0:auto", "[::]:auto"]` | `auto` is 10000 (team) or 10000 + uid (personal); the chosen port is kept |
-| `server.hostnames` | `[]` | Extra names for the certificate and the Host check |
+| `server.hostnames` | `[]` | Extra names for the certificate and the Host check. The first one is the host of printed URLs; without one, URLs use the address of the default route's interface if the certificate covers it, else the host name |
 | `index.output`, `index.gap_output` | `true`, `true` | Index command output, and output outside commands |
 | `index.redact` | `[]` | Optional regexes masked at index time. Off by default; nothing is redacted |
 | `retention.compress_after_days` | `14` | zstd compression of finished casts |

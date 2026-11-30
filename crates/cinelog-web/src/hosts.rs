@@ -11,6 +11,9 @@
 //!   every new name forces a regeneration with `tls.auto_regen` and so a new fingerprint.
 //!   Those addresses are still allowed as Host; to put one in the certificate, list it in
 //!   `server.hostnames`;
+//! - [`url_ip`]: the address for this machine's URL when `server.hostnames` names none: the
+//!   source address of the default route (IPv4 first), if it is one of the stable addresses
+//!   above and a listener serves it;
 //! - [`request_host`]: the host of a request from `uri().authority()` first (HTTP/2 has no
 //!   Host header), else the `Host` header; port stripped, IPv6 brackets removed, lowercase;
 //! - [`check_host`]: middleware, 400 (`bad_request`) for a host outside the list;
@@ -20,7 +23,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{CStr, CString};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
@@ -70,6 +73,13 @@ const IFA_F_TEMPORARY: u32 = 0x01;
 const IFA_F_DADFAILED: u32 = 0x08;
 const IFA_F_DEPRECATED: u32 = 0x20;
 const IFA_F_UNSTABLE: u32 = IFA_F_TEMPORARY | IFA_F_DADFAILED | IFA_F_DEPRECATED;
+
+/// Destinations of the route lookup in [`uplink_ips`]: documentation prefixes (RFC 5737,
+/// RFC 3849), reached through the default route like any Internet address.
+const ROUTE_PROBES: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+];
 
 /// Names that come from the machine and can change while the server runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -225,7 +235,7 @@ pub fn request_host(req: &Request) -> Option<String> {
 
 /// `box.lan:443` → `box.lan`, `[::1]:443` → `::1`; lowercase. `None` for userinfo, a bad
 /// port or an empty host.
-fn host_of_authority(authority: &str) -> Option<String> {
+pub(crate) fn host_of_authority(authority: &str) -> Option<String> {
     if authority.contains('@') {
         return None;
     }
@@ -402,6 +412,49 @@ fn cert_worthy(iface: &str, ip: IpAddr, v6_flags: Option<&HashMap<Ipv6Addr, u32>
     }
 }
 
+/// The address for this machine's URL when `server.hostnames` names none: an uplink address
+/// ([`uplink_ips`]) that a listener on `bind` serves, else the first specific `bind` address.
+/// `None`: use the hostname.
+pub(crate) fn url_ip(bind: &[IpAddr]) -> Option<IpAddr> {
+    pick_url_ip(&uplink_ips(), bind)
+}
+
+fn pick_url_ip(uplinks: &[IpAddr], bind: &[IpAddr]) -> Option<IpAddr> {
+    // The IPv6 wildcard socket is v6-only, so a wildcard serves its own family only.
+    let serves = |ip: &&IpAddr| {
+        bind.iter()
+            .any(|b| b == *ip || (b.is_unspecified() && b.is_ipv4() == ip.is_ipv4()))
+    };
+    uplinks
+        .iter()
+        .find(serves)
+        .or_else(|| bind.iter().find(|b| !b.is_unspecified()))
+        .copied()
+}
+
+/// The source addresses the kernel picks for Internet traffic, IPv4 first (connecting a UDP
+/// socket only looks up the route; nothing is sent). Only stable addresses count, the ones
+/// the certificate covers: not a temporary IPv6 address, not a VPN or bridge address.
+fn uplink_ips() -> Vec<IpAddr> {
+    let (_, stable) = local_ips();
+    ROUTE_PROBES
+        .iter()
+        .filter_map(|&dst| route_source(dst))
+        .filter(|ip| stable.contains(ip))
+        .collect()
+}
+
+fn route_source(dst: IpAddr) -> Option<IpAddr> {
+    let any = match dst {
+        IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    };
+    let socket = UdpSocket::bind((any, 0)).ok()?;
+    socket.connect((dst, 9)).ok()?;
+    let ip = socket.local_addr().ok()?.ip().to_canonical();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
 /// `/proc/net/if_inet6` lines: address (32 hex digits), ifindex, prefix length, scope,
 /// flags (hex), interface name.
 fn parse_if_inet6(text: &str) -> HashMap<Ipv6Addr, u32> {
@@ -540,6 +593,41 @@ bad line
             !cert_worthy("eth0", "2001:db8::7".parse().unwrap(), None),
             "no flags known"
         );
+    }
+
+    #[test]
+    fn url_ip_is_a_served_uplink() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let every = [ip("0.0.0.0"), ip("::")];
+        let up = [ip("192.168.1.20"), ip("2001:db8::7")];
+        assert_eq!(pick_url_ip(&up, &every), Some(ip("192.168.1.20")), "IPv4 first");
+        assert_eq!(pick_url_ip(&up[1..], &every), Some(ip("2001:db8::7")));
+        assert_eq!(
+            pick_url_ip(&up, &[ip("::")]),
+            Some(ip("2001:db8::7")),
+            "v6-only wildcard"
+        );
+        assert_eq!(
+            pick_url_ip(&up, &[ip("10.0.0.5"), ip("192.168.1.20")]),
+            Some(ip("192.168.1.20"))
+        );
+        assert_eq!(
+            pick_url_ip(&up, &[ip("127.0.0.1")]),
+            Some(ip("127.0.0.1")),
+            "an uplink no listener serves is not advertised"
+        );
+        assert_eq!(pick_url_ip(&[], &every), None, "no uplink: the hostname");
+        assert_eq!(pick_url_ip(&[], &[ip("::"), ip("10.0.0.5")]), Some(ip("10.0.0.5")));
+    }
+
+    #[test]
+    fn route_sources_are_local_addresses() {
+        let (all, _) = local_ips();
+        for dst in ROUTE_PROBES {
+            if let Some(ip) = route_source(dst) {
+                assert!(all.contains(&ip), "{dst} via {ip}, not in {all:?}");
+            }
+        }
     }
 
     #[test]

@@ -1447,22 +1447,18 @@ mod tests {
             assert!(text.contains(&format!("the team web UI is {url} ")), "{text}");
             url
         };
-        let host_name = cinelog_core::paths::hostname();
-        assert_eq!(note(&f), format!("https://{host_name}:10000"));
+        let host = cinelog_web::server::url_host(&Default::default(), &cinelog_core::paths::hostname(), |_| true);
+        assert_eq!(note(&f), format!("https://{host}:10000"));
 
         let r = f.opts.sys.root.clone();
         let paths = team_paths(&r);
         std::fs::write(paths.migrated_port_file(), "10500\n").unwrap();
-        assert_eq!(note(&f), format!("https://{host_name}:10500"), "root's old viewer port");
+        assert_eq!(note(&f), format!("https://{host}:10500"), "root's old viewer port");
 
         let mut meta = cinelog_index::db::open_meta(&DbPaths::in_dir(&paths.db_dir)).unwrap();
         meta.set_setting(settings_keys::PORT, Some("10003")).unwrap();
         drop(meta);
-        assert_eq!(
-            note(&f),
-            format!("https://{host_name}:10003"),
-            "the persisted port wins"
-        );
+        assert_eq!(note(&f), format!("https://{host}:10003"), "the persisted port wins");
 
         std::fs::write(
             r.join(team::CONFIG),

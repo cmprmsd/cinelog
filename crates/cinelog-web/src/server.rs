@@ -3,7 +3,8 @@
 //! `cinelog serve` calls [`spawn`] next to the indexer daemon: it binds the listeners
 //! (`server.bind`, `auto` port with up to 16 following ports probed, persisted in
 //! meta.settings), loads TLS, writes `server.json` and serves HTTP/1.1 and HTTP/2 on its
-//! own tokio runtime until [`ServerHandle::shutdown`].
+//! own tokio runtime until [`ServerHandle::shutdown`]. Plain HTTP on the same port gets a
+//! redirect to https ([`redirect`]).
 
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpListener};
@@ -18,7 +19,8 @@ use axum::extract::Path;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
-use axum_server::tls_rustls::RustlsConfig;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
+use cinelog_core::config::ServerConfig;
 use cinelog_core::server::{ServerInfo, auto_port};
 use cinelog_index::model::settings_keys;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -26,7 +28,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use crate::api::types::Health;
 use crate::error::{Result, WebError};
 use crate::state::{AppState, Bound, WebContext};
-use crate::{VERSION, api, assets, auth, bus, export, headers, hosts, live, play, tls};
+use crate::{VERSION, api, assets, auth, bus, export, headers, hosts, live, play, redirect, tls};
 
 /// Ports probed after the first one when it is in use (§7.1).
 pub const PORT_PROBES: u16 = 16;
@@ -180,6 +182,28 @@ fn skippable(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(libc::EADDRNOTAVAIL | libc::EAFNOSUPPORT))
 }
 
+/// Host of this machine's web URL, IPv6 in brackets: the first `server.hostnames` entry,
+/// else the uplink address the listeners serve ([`hosts::url_ip`]) if the certificate names
+/// it (`in_cert`), else `hostname`. A `server.tls_cert` is issued for names, so with one the
+/// address is never used.
+pub fn url_host(server: &ServerConfig, hostname: &str, in_cert: impl Fn(IpAddr) -> bool) -> String {
+    let host = match server.hostnames.first() {
+        Some(h) => h.clone(),
+        None => {
+            let bind: Vec<IpAddr> = server
+                .bind
+                .iter()
+                .filter_map(|b| b.parse::<BindSpec>().ok())
+                .map(|s| s.ip)
+                .collect();
+            hosts::url_ip(&bind)
+                .filter(|ip| server.tls_cert.is_empty() && in_cert(*ip))
+                .map_or_else(|| hostname.to_owned(), |ip| ip.to_string())
+        }
+    };
+    bracket_v6(&host)
+}
+
 // ------------------------------------------------------------------ the server thread
 
 /// A running web server; dropping it without [`Self::shutdown`] leaves it running until
@@ -257,14 +281,13 @@ pub fn spawn(ctx: WebContext) -> Result<ServerHandle> {
     }
     drop(meta);
 
-    let url_host = ctx
-        .config
-        .server
-        .hostnames
-        .first()
-        .cloned()
-        .unwrap_or_else(|| ctx.host.clone());
-    let url = format!("https://{}:{port}", bracket_v6(&url_host));
+    let sans = &material.info.sans;
+    let url_host = url_host(&ctx.config.server, &ctx.host, |ip| {
+        sans.iter()
+            .any(|s| s.parse::<IpAddr>().is_ok_and(|s| s.to_canonical() == ip))
+    });
+    let url = format!("https://{url_host}:{port}");
+    let plain = redirect::HttpsRedirect::new(hosts.clone(), url_host);
     let runtime_dir = ctx.paths.runtime_dir.clone();
     let info = ServerInfo {
         pid: std::process::id(),
@@ -282,7 +305,7 @@ pub fn spawn(ctx: WebContext) -> Result<ServerHandle> {
         .thread_name("cinelog-web")
         .enable_all()
         .build()?;
-    let tls_config = RustlsConfig::from_config(material.config);
+    let acceptor = RustlsAcceptor::new(RustlsConfig::from_config(material.config)).acceptor(plain);
     let (ready_tx, ready_rx) = mpsc::channel::<io::Result<()>>();
     let thread_handle = handle.clone();
     let thread = std::thread::Builder::new().name("cinelog-web".into()).spawn(move || {
@@ -291,9 +314,10 @@ pub fn spawn(ctx: WebContext) -> Result<ServerHandle> {
             live::start(&state);
             let mut servers = Vec::new();
             for l in listeners {
-                match axum_server::from_tcp_rustls(l, tls_config.clone()) {
+                match axum_server::from_tcp(l) {
                     Ok(s) => servers.push(
-                        s.handle(thread_handle.clone())
+                        s.acceptor(acceptor.clone())
+                            .handle(thread_handle.clone())
                             .serve(app.clone().into_make_service_with_connect_info::<SocketAddr>()),
                     ),
                     Err(e) => {
@@ -328,7 +352,7 @@ pub fn spawn(ctx: WebContext) -> Result<ServerHandle> {
     })
 }
 
-fn bracket_v6(host: &str) -> String {
+pub(crate) fn bracket_v6(host: &str) -> String {
     match host.parse::<IpAddr>() {
         Ok(IpAddr::V6(_)) => format!("[{host}]"),
         _ => host.to_owned(),
@@ -446,6 +470,24 @@ mod tests {
             );
         }
         assert_eq!(call(Method::GET, "/api/nope").await, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn url_hosts() {
+        let mut s = ServerConfig {
+            bind: vec!["127.0.0.1:auto".into()],
+            ..ServerConfig::default()
+        };
+        assert_eq!(url_host(&s, "box", |_| true), "127.0.0.1", "the only address served");
+        assert_eq!(url_host(&s, "box", |_| false), "box", "not in the certificate");
+        s.bind = vec!["[::1]:auto".into()];
+        assert_eq!(url_host(&s, "box", |_| true), "[::1]");
+        s.tls_cert = "/etc/c.pem".into();
+        assert_eq!(url_host(&s, "box", |_| true), "box", "a user certificate names hosts");
+        s.hostnames = vec!["Team.LAN".into(), "10.0.0.1".into()];
+        assert_eq!(url_host(&s, "box", |_| false), "Team.LAN");
+        s.hostnames = vec!["2001:db8::1".into()];
+        assert_eq!(url_host(&s, "box", |_| false), "[2001:db8::1]");
     }
 
     #[test]

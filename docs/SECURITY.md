@@ -136,7 +136,8 @@ printed forgeries, not against yourself.
 
 - HTTPS only (rustls), over HTTP/1.1 and HTTP/2. The default bind is every address
   (`0.0.0.0` and `[::]`) on port `10000 + uid` (personal) or `10000` (team). To limit it, set
-  `server.bind`, for example `["127.0.0.1:auto"]`.
+  `server.bind`, for example `["127.0.0.1:auto"]`. Plain HTTP on the port only gets a
+  redirect to `https://`; no page, API response or cookie is ever sent over it.
 - The certificate is self-signed unless you configure `server.tls_cert`/`tls_key`.
   - `cinelog tls show`, `doctor` (once the server runs), `install --team` and the login
     page show its SHA-256 fingerprint. The personal `install` does not: the server creates

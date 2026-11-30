@@ -68,7 +68,9 @@ const BODY: &str = "
 ## Port `auto`: 10000 (team) or 10000 + uid (personal).
 # bind = [\"0.0.0.0:auto\", \"[::]:auto\"]
 ## Extra names the server answers to. Recommended for the team server: a hostname of its
-## own (e.g. \"cinelog-team.lan\"), so its cookie never reaches personal servers.
+## own (e.g. \"cinelog-team.lan\"), so its cookie never reaches personal servers. The first
+## one is the host of printed URLs (default: the address of the default route's
+## interface if the certificate covers it, else the host name).
 # hostnames = []
 # tls_cert = \"\"
 # tls_key = \"\"

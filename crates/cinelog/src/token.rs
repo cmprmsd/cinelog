@@ -473,9 +473,10 @@ fn team_login(
     }
     let url = match url {
         Some(u) => BaseUrl::parse(u)?,
+        // As if the team server ran with the default `[server]` settings.
         None => BaseUrl::parse(&format!(
             "https://{}:{}",
-            cinelog_core::paths::hostname(),
+            cinelog_web::server::url_host(&Default::default(), &cinelog_core::paths::hostname(), |_| true),
             cinelog_core::server::BASE_PORT
         ))?,
     };

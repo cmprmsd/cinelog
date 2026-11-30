@@ -329,7 +329,7 @@ pub enum TokenAction {
     /// Store your team token for `search --team` (read from the terminal, or stdin when it
     /// is not a terminal) and pin the team server's certificate fingerprint
     TeamLogin {
-        /// Team server URL (default: https://<this host>:10000)
+        /// Team server URL (default: https://<this host's uplink address, else name>:10000)
         #[arg(long, value_name = "URL")]
         url: Option<String>,
         /// Expected certificate fingerprint (as `cinelog tls show` prints it on the server);
