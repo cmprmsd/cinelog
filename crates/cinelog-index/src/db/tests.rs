@@ -1286,6 +1286,50 @@ fn show_entries() {
     assert!(r.show(&EntryRef::Session { uuid: U2.into() }, 10).unwrap().is_none());
 }
 
+/// tmux names a window after the command in it: a session with a forgotten command keeps no
+/// window name, across later batches and a rebuild too; other sessions keep theirs.
+#[test]
+fn forgetting_drops_the_window_name() {
+    let env = Env::new();
+    let mut w = env.writer();
+    let mut s = session(&env, U1);
+    s.tmux.window_name = Some("echo secret-token".into());
+    let batch = || {
+        let mut b = IndexBatch::new(s.clone());
+        b.commands = vec![command(1, "echo secret-token", 10.0)];
+        b
+    };
+    w.apply(&batch()).unwrap();
+    w.apply(&IndexBatch::new(session(&env, U2))).unwrap();
+    let raw = env.raw();
+    let name = |u: &str| {
+        raw.query_row("SELECT tmux_window_name FROM sessions WHERE uuid = ?1", [u], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(name(U1).as_deref(), Some("echo secret-token"));
+
+    let f = env
+        .meta()
+        .forget(
+            &ForgetTarget::Command {
+                uuid: U1.into(),
+                seq: 1,
+            },
+            "alice",
+        )
+        .unwrap();
+    w.apply_forgotten(&[f]).unwrap();
+    assert_eq!(name(U1), None);
+    w.apply(&batch()).unwrap();
+    assert_eq!(name(U1), None, "a later batch of the live session");
+    assert_eq!(name(U2).as_deref(), Some("zsh"));
+    w.clear().unwrap();
+    w.apply(&batch()).unwrap();
+    assert_eq!(name(U1), None, "a rebuild");
+}
+
 #[test]
 fn forget_flow() {
     let env = Env::new();

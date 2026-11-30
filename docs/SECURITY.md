@@ -71,7 +71,10 @@ To keep something out:
   removes the command line that zsh echoed just before it (other output in that span stays);
 - records the target in `meta.db`, so a rebuild of the index removes it again;
 - **masks** that range in every cast, segment, live stream and export the server sends. The
-  output becomes one `[redacted by <who>]` event, and the keystrokes are dropped.
+  output becomes one `[redacted by <who>]` event, and the keystrokes are dropped;
+- drops the session's tmux window name everywhere (session list, tree, timeline labels,
+  search hits): tmux names a window after the command running in it, with
+  `record.mirror_cmdline` the whole command line. Window and pane numbers stay.
 
 **Old-plugin casts that are still growing.** An imported legacy cast is identified by its
 name, size and first MiB, so it gets a new uuid each time the old plugin appends to it. The

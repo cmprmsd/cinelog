@@ -61,6 +61,13 @@ impl ForgetSet {
         self.by_uuid.get(uuid).is_some_and(|e| e.session)
     }
 
+    /// Whether part of the session (a command or a range) is forgotten.
+    pub(crate) fn content(&self, uuid: &str) -> bool {
+        self.by_uuid
+            .get(uuid)
+            .is_some_and(|e| !e.commands.is_empty() || !e.ranges.is_empty())
+    }
+
     /// Whether command `seq` is forgotten by its own `command` row.
     pub(crate) fn by_seq(&self, uuid: &str, seq: Seq) -> bool {
         self.by_uuid.get(uuid).is_some_and(|e| e.commands.contains(&seq))

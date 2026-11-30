@@ -117,6 +117,13 @@ impl State {
         tags
     }
 
+    /// A command or range of the session is forgotten (it then keeps no tmux window name).
+    fn content_forgotten(&self, uuid: &str) -> bool {
+        self.forgotten_applied.iter().chain(self.forgotten.iter()).any(|f| {
+            matches!(&f.target, ForgetTarget::Command { uuid: u, .. } | ForgetTarget::Range { uuid: u, .. } if u == uuid)
+        })
+    }
+
     fn session_forgotten(&self, uuid: &str) -> bool {
         self.forgotten_applied
             .iter()
@@ -137,6 +144,9 @@ impl State {
                     self.drop_session_rows(uuid);
                 }
                 ForgetTarget::Command { uuid, seq } => {
+                    if let Some(s) = self.sessions.get_mut(uuid) {
+                        s.tmux.window_name = None;
+                    }
                     if self.commands.remove(&(uuid.clone(), *seq)).is_some() {
                         out.commands += 1;
                     }
@@ -145,6 +155,9 @@ impl State {
                     out.outputs += (before - self.outputs.len()) as u64;
                 }
                 ForgetTarget::Range { uuid, t_from, t_to } => {
+                    if let Some(s) = self.sessions.get_mut(uuid) {
+                        s.tmux.window_name = None;
+                    }
                     let before = self.outputs.len();
                     self.outputs
                         .retain(|(_, u, c)| !(u == uuid && c.t >= *t_from && c.t <= *t_to));
@@ -317,7 +330,11 @@ impl IndexWriter for MemIndex {
             st.drop_session_rows(&u);
             st.sessions.remove(&u);
         }
-        st.sessions.insert(uuid.clone(), b.session.clone());
+        let mut meta = b.session.clone();
+        if st.content_forgotten(&uuid) {
+            meta.tmux.window_name = None;
+        }
+        st.sessions.insert(uuid.clone(), meta);
         for p in &b.parts {
             if let Some(frames) = &p.frames {
                 st.frames.insert((uuid.clone(), p.part), frames.clone());

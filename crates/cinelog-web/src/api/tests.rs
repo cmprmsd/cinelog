@@ -284,6 +284,11 @@ async fn search_hits_name_their_tmux_window_and_pane() {
     assert_eq!(status, StatusCode::OK);
     let hit = &kit.json("/search?q=file-a&in=out").await["hits"][0];
     assert_eq!(hit["window_name"], Value::Null);
+    // Once the daemon purged, the session keeps no name in any view either.
+    kit.purge();
+    let d = kit.json(&format!("/sessions/{}", uuid(5))).await;
+    assert_eq!(d["session"]["tmux"]["window_name"], Value::Null);
+    assert_eq!(d["session"]["tmux"]["window"], "1");
     assert_eq!(
         (hit["window"].as_str(), hit["pane_index"].as_str()),
         (Some("1"), Some("0"))

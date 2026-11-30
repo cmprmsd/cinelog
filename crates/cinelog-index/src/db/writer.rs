@@ -585,6 +585,9 @@ fn apply_batch(tx: &Transaction<'_>, forget: &ForgetSet, redact: &Redactor, b: &
         return Ok(());
     }
     let sid = upsert_session(tx, &b.session)?;
+    if forget.content(uuid) {
+        forget_window_name(tx, sid)?;
+    }
     if b.reset {
         reset_session(tx, sid)?;
     }
@@ -680,6 +683,15 @@ fn count(tx: &Transaction<'_>, sql: &str, args: impl rusqlite::Params) -> Result
     Ok(tx.prepare_cached(sql)?.query_row(args, |r| u64_at(r, 0))?)
 }
 
+/// tmux names a window after the command in it (with `record.mirror_cmdline` the whole command
+/// line), and the session keeps the latest name: a session with a forgotten command or range
+/// keeps none, on every later batch and rebuild too.
+fn forget_window_name(tx: &Transaction<'_>, sid: i64) -> Result<()> {
+    tx.prepare_cached("UPDATE sessions SET tmux_window_name = NULL WHERE id = ?1")?
+        .execute([sid])?;
+    Ok(())
+}
+
 /// Removes the rows of one forget target, adding what was removed to `out`: a session
 /// becomes its tombstone, commands are deleted with their output and their echo, range-
 /// forgotten chunks are blanked (see `forget`).
@@ -694,6 +706,7 @@ fn purge(tx: &Transaction<'_>, target: &ForgetTarget, out: &mut ForgetOutcome) -
             out.sessions += u64::from(entomb(tx, sid)?);
         }
         ForgetTarget::Command { seq, .. } => {
+            forget_window_name(tx, sid)?;
             if let Some(echo) = Echo::of_stored(tx, sid, seq)? {
                 out.outputs += echo.purge(tx, sid)?;
             }
@@ -709,6 +722,7 @@ fn purge(tx: &Transaction<'_>, target: &ForgetTarget, out: &mut ForgetOutcome) -
             )? as u64;
         }
         ForgetTarget::Range { t_from, t_to, .. } => {
+            forget_window_name(tx, sid)?;
             out.outputs += tx.prepare_cached(BLANK_STRADDLING)?.execute(params![sid, t_from])? as u64;
             let inside = "session_id = ?1 AND t_start >= ?2 AND t_end IS NOT NULL AND t_end <= ?3";
             out.outputs += count(
