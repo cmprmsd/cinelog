@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyTheme, nextTheme, parseTheme, playerTheme, prefs } from './prefs.svelte';
+import { applyTheme, nextTheme, parseSplit, parseTheme, playerTheme, prefs, SPLIT } from './prefs.svelte';
 
 describe('prefs', () => {
   it('parses and cycles themes', () => {
@@ -36,5 +36,19 @@ describe('prefs', () => {
     prefs.toggleFit();
     expect(prefs.fit).toBe('screen');
     expect(localStorage.getItem('cinelog.fit')).toBeNull();
+  });
+
+  it('remembers the search split within bounds', () => {
+    expect(parseSplit(null)).toBe(SPLIT.initial);
+    expect(parseSplit('junk')).toBe(SPLIT.initial);
+    expect(parseSplit('0.01')).toBe(SPLIT.min);
+    expect(parseSplit('0.55')).toBe(0.55);
+    prefs.setSearchSplit(0.62345);
+    expect(prefs.searchSplit).toBe(0.623);
+    expect(localStorage.getItem('cinelog.searchSplit')).toBe('0.623');
+    prefs.setSearchSplit(2);
+    expect(prefs.searchSplit).toBe(SPLIT.max);
+    prefs.setSearchSplit(SPLIT.initial);
+    expect(localStorage.getItem('cinelog.searchSplit')).toBeNull();
   });
 });

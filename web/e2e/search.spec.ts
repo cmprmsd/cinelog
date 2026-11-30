@@ -57,6 +57,33 @@ test.describe('search', () => {
     await expect(count).toHaveText(/^\d+\+? hits$/);
   });
 
+  test('filters by command; the list beside the player resizes', async ({ page }) => {
+    await search(page, 'haystack', 'out');
+    const rows = page.getByTestId('results').getByRole('listitem');
+    await expect(rows).toHaveCount(2);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await page.getByTestId('search-command-input').fill('GREP');
+    await page.getByTestId('search-command-input').press('Enter');
+    await expect(page).toHaveURL(/command=GREP/);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('grep -n needle haystack.txt');
+
+    await rows.first().locator('a.hit').click();
+    const list = page.locator('section.results');
+    const splitter = page.getByTestId('search-splitter');
+    await expect(splitter).toBeVisible();
+    const before = (await list.boundingBox())!.width;
+    const box = (await splitter.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 200, box.y + 100, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => (await list.boundingBox())!.width).toBeGreaterThan(before + 150);
+    await splitter.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => Math.round((await list.boundingBox())!.width)).toBe(Math.round(before));
+  });
+
   test('marks legacy and approximate hits', async ({ page }) => {
     await search(page, 'legacy-target');
     const row = page.getByTestId('results').getByRole('listitem').first();

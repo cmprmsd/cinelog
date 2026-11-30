@@ -7,7 +7,25 @@ import { readPref, writePref } from './storage';
 export type ThemeChoice = 'auto' | 'light' | 'dark';
 export type Resolved = 'light' | 'dark';
 
-const KEYS = { theme: 'cinelog.theme', utc: 'cinelog.utc', overlay: 'cinelog.keystrokes', fit: 'cinelog.fit' } as const;
+const KEYS = {
+  theme: 'cinelog.theme',
+  utc: 'cinelog.utc',
+  overlay: 'cinelog.keystrokes',
+  fit: 'cinelog.fit',
+  split: 'cinelog.searchSplit',
+} as const;
+
+/** Share of the search page's width the result list takes next to an open session. */
+export const SPLIT = { min: 0.15, max: 0.85, initial: 0.4 } as const;
+
+export function parseSplit(v: string | null): number {
+  const n = Number(v);
+  return v !== null && Number.isFinite(n) ? clampSplit(n) : SPLIT.initial;
+}
+
+export function clampSplit(f: number): number {
+  return Math.min(SPLIT.max, Math.max(SPLIT.min, Math.round(f * 1000) / 1000));
+}
 
 export function parseTheme(v: string | null): ThemeChoice {
   return v === 'light' || v === 'dark' ? v : 'auto';
@@ -35,6 +53,7 @@ class Prefs {
   utc = $state(readPref(KEYS.utc) === '1');
   keystrokeOverlay = $state(readPref(KEYS.overlay) === '1');
   fit = $state<FitMode>(parseFit(readPref(KEYS.fit)));
+  searchSplit = $state(parseSplit(readPref(KEYS.split)));
   resolved = $derived<Resolved>(this.theme === 'auto' ? (this.systemDark ? 'dark' : 'light') : this.theme);
 
   constructor() {
@@ -64,6 +83,12 @@ class Prefs {
 
   toggleFit(): void {
     this.setFit(this.fit === 'screen' ? 'width' : 'screen');
+  }
+
+  /** `persist = false` while dragging; the drag's end saves it. */
+  setSearchSplit(f: number, persist = true): void {
+    this.searchSplit = clampSplit(f);
+    if (persist) writePref(KEYS.split, this.searchSplit === SPLIT.initial ? null : String(this.searchSplit));
   }
 }
 
