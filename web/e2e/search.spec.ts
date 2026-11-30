@@ -60,12 +60,14 @@ test.describe('search', () => {
   test('filters by command; the list beside the player resizes', async ({ page }) => {
     await search(page, 'haystack', 'out');
     const rows = page.getByTestId('results').getByRole('listitem');
-    await expect(rows).toHaveCount(2);
+    // `ls /srv` prints haystack.txt too (a real server also finds the echoed command line).
+    await expect(rows.filter({ hasText: 'ls /srv' })).toHaveCount(1);
     await page.getByRole('button', { name: 'Filters' }).click();
     await page.getByTestId('search-command-input').fill('GREP');
     await page.getByTestId('search-command-input').press('Enter');
     await expect(page).toHaveURL(/command=GREP/);
-    await expect(rows).toHaveCount(1);
+    await expect(rows.filter({ hasText: 'ls /srv' })).toHaveCount(0);
+    await expect(rows.filter({ hasNotText: 'grep -n needle haystack.txt' })).toHaveCount(0);
     await expect(rows.first()).toContainText('grep -n needle haystack.txt');
 
     await rows.first().locator('a.hit').click();
