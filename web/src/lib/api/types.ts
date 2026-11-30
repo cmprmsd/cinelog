@@ -420,7 +420,11 @@ export type SearchParams = { q?: string, in?: SearchIn,
 /**
  * Case-sensitive (default: Unicode case-insensitive).
  */
-case?: boolean, user?: string, host?: string, 
+case?: boolean, 
+/**
+ * The command's user or the session's person (a TEAM root shell's member).
+ */
+user?: string, host?: string, 
 /**
  * `ts` lower bound, inclusive.
  */
@@ -445,6 +449,11 @@ pane?: string,
  * Only this session (uuid).
  */
 session?: string, 
+/**
+ * Only commands whose typed or expanded text contains this (ASCII case-insensitive),
+ * and their output.
+ */
+command?: string, 
 /**
  * Include hidden (`TERM=dumb` legacy) sessions.
  */

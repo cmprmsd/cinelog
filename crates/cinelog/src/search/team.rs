@@ -125,6 +125,7 @@ impl Remote {
         opt("cwd", &f.cwd);
         opt("pane", &f.pane);
         opt("session", &f.session);
+        opt("command", &f.command);
         if let Some(s) = f.since {
             p.push(("from", s.to_string()));
         }
@@ -646,6 +647,7 @@ mod tests {
             since: Some(T0),
             exit: Some(ExitFilter::Failure),
             cwd: Some("/etc".into()),
+            command: Some("ssh db1".into()),
             include_hidden: true,
             tags: vec!["db".into(), "ops".into()],
             ..SearchFilters::default()
@@ -675,6 +677,7 @@ mod tests {
         assert_eq!(get("from"), Some(T0.to_string()));
         assert_eq!(get("exit").as_deref(), Some("fail"));
         assert_eq!(get("cwd").as_deref(), Some("/etc"));
+        assert_eq!(get("command").as_deref(), Some("ssh db1"));
         assert_eq!(get("hidden").as_deref(), Some("true"));
         assert_eq!(get("tag").as_deref(), Some("db,ops"));
         assert_eq!(get("limit").as_deref(), Some("10"));

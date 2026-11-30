@@ -178,7 +178,9 @@
 
   {#if filtersOpen}
     <div class="filters" id="filters">
-      <label>user <input type="text" value={cur.user} onchange={(e) => update({ user: e.currentTarget.value.trim() })} /></label>
+      <label title="The user a command ran as, or the person behind the shell (the member a team root shell belongs to)"
+        >user <input type="text" value={cur.user} onchange={(e) => update({ user: e.currentTarget.value.trim() })} /></label
+      >
       <label>host <input type="text" value={cur.host} onchange={(e) => update({ host: e.currentTarget.value.trim() })} /></label>
       <label
         >date
@@ -229,6 +231,15 @@
       {/if}
       <label title="Commands run in this directory or below it"
         >cwd <input type="text" value={cur.cwd} placeholder="/dir (and below)" onchange={(e) => update({ cwd: e.currentTarget.value.trim() })} /></label>
+      <label title="Only commands whose text contains this, and their output: search inside one ssh session, say"
+        >command <input
+          type="text"
+          value={cur.command}
+          placeholder="ssh db1"
+          onchange={(e) => update({ command: e.currentTarget.value.trim() })}
+          data-testid="search-command-input"
+        /></label
+      >
       <label>pane <input type="text" class="narrow" value={cur.pane} placeholder="%3" onchange={(e) => update({ pane: e.currentTarget.value.trim() })} /></label>
       <label title="Only commands (and spans) with an annotation carrying this tag; several tags: all of them"
         >tag <input

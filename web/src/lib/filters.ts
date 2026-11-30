@@ -18,6 +18,8 @@ export interface SearchState {
   /** `''`, `ok`, `fail` or an integer. */
   exit: string;
   cwd: string;
+  /** Only commands whose text contains this (and their output). */
+  command: string;
   pane: string;
   hidden: boolean;
   /** Annotation tags (normalised, sorted): only hits whose command or span carries them all. */
@@ -35,6 +37,7 @@ export const EMPTY: SearchState = {
   to: null,
   exit: '',
   cwd: '',
+  command: '',
   pane: '',
   hidden: false,
   tags: [],
@@ -92,6 +95,7 @@ export function stateFromQuery(sp: URLSearchParams): SearchState {
     to: epoch(sp.get('to')),
     exit: normalizeExit(sp.get('exit')),
     cwd: sp.get('cwd') ?? '',
+    command: sp.get('command') ?? '',
     pane: sp.get('pane') ?? '',
     hidden: sp.get('hidden') === '1',
     tags: parseTags(sp.get('tag')),
@@ -126,13 +130,14 @@ export function stateToQuery(s: SearchState, keep?: URLSearchParams): URLSearchP
   }
   if (s.exit) sp.set('exit', s.exit);
   if (s.cwd) sp.set('cwd', s.cwd);
+  if (s.command) sp.set('command', s.command);
   if (s.pane) sp.set('pane', s.pane);
   if (s.hidden) sp.set('hidden', '1');
   if (s.tags.length) sp.set('tag', s.tags.join(','));
   return sp;
 }
 
-const SEARCH_KEYS = new Set(['q', 'in', 'case', 'user', 'host', 'date', 'from', 'to', 'exit', 'cwd', 'pane', 'hidden', 'tag']);
+const SEARCH_KEYS = new Set(['q', 'in', 'case', 'user', 'host', 'date', 'from', 'to', 'exit', 'cwd', 'command', 'pane', 'hidden', 'tag']);
 
 /** Absolute bounds for a date filter (the search's `ts`, the annotations' `created_at`), relative to `now`. */
 export function dateBounds(s: Pick<SearchState, 'date' | 'from' | 'to'>, now: Date): { from?: number; to?: number } {
@@ -162,13 +167,14 @@ export function toSearchParams(s: SearchState, now: Date, extra: Partial<SearchP
   if (s.host) p.host = s.host;
   if (s.exit) p.exit = s.exit;
   if (s.cwd) p.cwd = s.cwd;
+  if (s.command) p.command = s.command;
   if (s.pane) p.pane = s.pane;
   if (s.hidden) p.hidden = true;
   if (s.tags.length) p.tag = s.tags.join(',');
   return p;
 }
 
-export type FilterKey = 'user' | 'host' | 'date' | 'exit' | 'cwd' | 'pane' | 'hidden' | 'tag';
+export type FilterKey = 'user' | 'host' | 'date' | 'exit' | 'cwd' | 'command' | 'pane' | 'hidden' | 'tag';
 
 export interface Chip {
   key: FilterKey;
@@ -205,6 +211,7 @@ export function chips(s: SearchState, fmt: (ts: number) => string): Chip[] {
   }
   if (s.exit) out.push({ key: 'exit', label: exitLabel(s.exit) });
   if (s.cwd) out.push({ key: 'cwd', label: `cwd: ${s.cwd}` });
+  if (s.command) out.push({ key: 'command', label: `command: ${s.command}` });
   if (s.pane) out.push({ key: 'pane', label: `pane: ${s.pane}` });
   if (s.hidden) out.push({ key: 'hidden', label: 'incl. hidden' });
   for (const t of s.tags) out.push({ key: 'tag', label: `#${t}`, value: t });

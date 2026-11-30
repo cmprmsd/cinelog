@@ -57,6 +57,7 @@ pub(crate) fn query(p: &SearchParams) -> Result<SearchQuery> {
             cwd: p.cwd.clone(),
             pane: p.pane.clone(),
             session: p.session.as_deref().map(db::parse_uuid).transpose()?,
+            command: p.command.clone().filter(|c| !c.is_empty()),
             include_hidden: p.hidden.unwrap_or(false),
             tags: p
                 .tag

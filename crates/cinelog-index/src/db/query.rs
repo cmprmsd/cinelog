@@ -211,7 +211,16 @@ impl Cond {
         }
         if let Some(v) = &f.user {
             let p = self.bind(v.clone());
-            self.push(format!("ifnull(c.user, s.user) = {p}"));
+            self.push(format!(
+                "(ifnull(c.user, s.user) = {p}
+                  OR coalesce(nullif(s.sudo_user, ''), nullif(s.claimed_user, ''), s.user) = {p})"
+            ));
+        }
+        if let Some(v) = &f.command {
+            let p = self.bind(v.clone());
+            self.push(format!(
+                "(instr(lower(c.typed), lower({p})) > 0 OR instr(lower(c.expanded), lower({p})) > 0)"
+            ));
         }
         for (col, v) in [("s.host", &f.host), ("s.uuid", &f.session), ("s.tmux_pane", &f.pane)] {
             if let Some(v) = v {

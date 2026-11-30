@@ -229,7 +229,14 @@ to it, PROTOCOL.md §4.4); a pane its `index` in the window; a node `sudo_user` 
 - `in`: `cmd` (typed, expanded, cwd; default), `out` (output chunks) or `both`.
 - Filters: `user`, `host`, `from`/`to` (`ts`, inclusive), `exit` (`<n>`, `ok`, `fail`;
   `null` exits never match `fail`), `cwd` (prefix: that directory and its subdirectories;
-  a trailing `/` is ignored, `/` matches every cwd), `pane`, `session`, `hidden`.
+  a trailing `/` is ignored, `/` matches every cwd), `pane`, `session`, `command`, `hidden`.
+  - `user` matches the user the command ran as (the hit's `user`), or the session's person
+    (`sudo_user`, else `claimed_user`, else `user`, as in §9.3): a TEAM root shell matches both
+    `root` and the member it is attributed to. Empty `sudo_user`/`claimed_user` count as
+    absent. `/api/sessions` and `/api/timeline` keep their own `user` rules.
+  - `command`: only commands whose `typed` or `expanded` text contains the value (ASCII
+    case-insensitive, no wildcards), and their output; gap output never matches. With
+    `in=out` it searches what one long-running command printed (an `ssh` session, say).
 - `tag`: comma-separated tag names (each normalised like annotation tags, §9.4; at most 16;
   a malformed name or more than 16 is 400; empty items are skipped). Only hits that **one**
   non-deleted annotation carrying **all** listed tags is attached to (AND within one

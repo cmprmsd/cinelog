@@ -976,6 +976,8 @@ impl ExitFilter {
 /// Filters joined to the FTS candidates (§6.5). All optional; `None` matches everything.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SearchFilters {
+    /// The command's user, or the session's person (`sudo_user`, else `claimed_user`, else
+    /// `user`): a TEAM root shell matches the member it is attributed to as well as `root`.
     pub user: Option<String>,
     pub host: Option<String>,
     /// ts bounds, inclusive.
@@ -987,6 +989,9 @@ pub struct SearchFilters {
     /// tmux pane id (`%3`).
     pub pane: Option<String>,
     pub session: Option<String>,
+    /// Commands whose typed or expanded text contains this (ASCII case-insensitive), and
+    /// their output; output outside a command never matches.
+    pub command: Option<String>,
     /// Include `sessions.hidden = 1`.
     pub include_hidden: bool,
     /// Normalised tag names: only hits that one non-deleted annotation carrying all of them

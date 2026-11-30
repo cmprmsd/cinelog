@@ -173,6 +173,7 @@ stay allowed. Every pause or skip leaves a visible mark in the timeline.
 |---|---|
 | `cinelog search [-a] [TERM]` | Searches commands (and with `-a` also their output) in fzf. The preview shows the command and its output. Enter prints the web link, and opens it on a local desktop. `--print` and `--json` skip fzf |
 | `cinelog search --cwd . TERM` | Only commands run in this directory and below. Also takes `--user`, `--host`, `--since 2d`, `--until`, `--exit fail`, `--pane %3` |
+| `cinelog search --out --command 'ssh db1' TERM` | Only the output of commands whose text contains `ssh db1`: what that ssh session printed. `--user alice` also finds the team root shells alice opened |
 | `cinelog search --tag ops TERM` | Only commands and output an annotation tagged `ops` is attached to (a note on the command, or a marked time span). Repeat `--tag` or separate with commas: one annotation must carry all of them. Result lines show a command's tags as `[db,ops]` (`tags` in `--json`) |
 | `cinelog search --team TERM` | Searches the team server's history over HTTPS (after `cinelog token team-login`) |
 | `cinelog show <id>` | Prints one command with its output (`<uuid>:<seq>`), or a whole session |

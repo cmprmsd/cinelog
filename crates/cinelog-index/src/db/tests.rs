@@ -481,6 +481,111 @@ fn filters() {
     assert!(r.search(&q).unwrap().hits.is_empty(), "empty term has no output hits");
 }
 
+/// A TEAM root shell names the member; its commands run as root. `user` matches both.
+#[test]
+fn user_filter_matches_the_person_behind_a_root_shell() {
+    let env = Env::new();
+    let mut w = env.writer();
+    let mut s1 = session(&env, U1);
+    s1.user = "alice".into();
+    s1.sudo_user = Some("alice".into());
+    let mut b = IndexBatch::new(s1);
+    let mut c = command(1, "grep needle /etc/shadow", 10.0);
+    c.user = Some("root".into());
+    b.commands = vec![c];
+    b.chunks = vec![
+        chunk(Some(1), 10.5, "needle here"),
+        chunk(None, 11.0, "needle in a gap"),
+    ];
+    w.apply(&b).unwrap();
+    let mut s2 = session(&env, U2);
+    s2.user = "bob".into();
+    s2.sudo_user = Some(String::new());
+    s2.claimed_user = Some("carol".into());
+    let mut b = IndexBatch::new(s2);
+    let mut c = command(1, "echo needle", 20.0);
+    c.user = Some("bob".into());
+    b.commands = vec![c];
+    w.apply(&b).unwrap();
+    let r = env.reader();
+
+    let run = |user: &str| {
+        let mut q = SearchQuery::new("needle");
+        q.target = SearchTarget::All;
+        q.filters.user = Some(user.into());
+        r.search(&q)
+            .unwrap()
+            .hits
+            .iter()
+            .map(|h| (h.session_uuid.clone(), h.kind, h.cmd_seq))
+            .collect::<Vec<_>>()
+    };
+    let u1 = |kind, seq| (U1.to_owned(), kind, seq);
+    assert_eq!(
+        run("alice"),
+        [
+            u1(HitKind::Output, None),
+            u1(HitKind::Output, Some(1)),
+            u1(HitKind::Command, Some(1))
+        ]
+    );
+    assert_eq!(
+        run("root"),
+        [u1(HitKind::Output, Some(1)), u1(HitKind::Command, Some(1))],
+        "the gap output did not run as root"
+    );
+    assert_eq!(
+        run("carol"),
+        [(U2.to_owned(), HitKind::Command, Some(1))],
+        "claimed_user"
+    );
+    assert_eq!(run("bob").len(), 1);
+    assert!(run("mallory").is_empty());
+}
+
+#[test]
+fn command_filter_keeps_matching_commands_and_their_output() {
+    let env = Env::new();
+    let mut w = env.writer();
+    fixture(&env, w.as_mut());
+    let mut b = IndexBatch::new(session(&env, U2));
+    let mut c = command(1, "prod", 40.0);
+    c.expanded = Some("ssh prod-db".into());
+    b.commands = vec![c];
+    b.chunks = vec![chunk(Some(1), 41.0, "prod-db$ uptime: 40 days")];
+    w.apply(&b).unwrap();
+    let r = env.reader();
+
+    let run = |term: &str, target: SearchTarget, command: &str| {
+        let mut q = SearchQuery::new(term);
+        q.target = target;
+        q.filters.command = Some(command.into());
+        seqs(&r.search(&q).unwrap())
+    };
+    assert_eq!(
+        run("needle", SearchTarget::All, "GREP needle"),
+        [(HitKind::Output, Some(1)), (HitKind::Command, Some(1))]
+    );
+    assert!(run("needle", SearchTarget::All, "make").is_empty());
+    assert_eq!(run("not a", SearchTarget::Output, "50%_"), [(HitKind::Output, Some(2))]);
+    assert!(run("not a", SearchTarget::Output, "5_%").is_empty(), "no wildcards");
+    assert_eq!(
+        run("uptime", SearchTarget::Output, "SSH"),
+        [(HitKind::Output, Some(1))],
+        "expanded"
+    );
+    assert_eq!(run("", SearchTarget::Commands, "cat "), [(HitKind::Command, Some(3))]);
+    assert_eq!(
+        run("er", SearchTarget::All, "cat"),
+        [(HitKind::Output, Some(3)), (HitKind::Command, Some(3))],
+        "short terms scan"
+    );
+    assert!(
+        run("banner", SearchTarget::Output, "e").is_empty(),
+        "gap output has no command"
+    );
+}
+
 #[test]
 fn empty_term_lists_newest_commands_with_pagination() {
     let env = Env::new();

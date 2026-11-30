@@ -533,8 +533,21 @@ impl Tagged {
 
 fn passes(f: &SearchFilters, s: &SessionMeta, ts: f64, cmd: Option<&Command>) -> bool {
     let eq = |want: &Option<String>, have: Option<&str>| want.as_deref().is_none_or(|w| have == Some(w));
+    let person = (s.sudo_user.as_deref().filter(|v| !v.is_empty()))
+        .or(s.claimed_user.as_deref().filter(|v| !v.is_empty()))
+        .unwrap_or(&s.user);
+    let command = |want: &str| {
+        let want = want.to_ascii_lowercase();
+        cmd.is_some_and(|c| {
+            [Some(c.typed.as_str()), c.expanded.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|t| t.to_ascii_lowercase().contains(&want))
+        })
+    };
     (f.include_hidden || !s.hidden)
-        && eq(&f.user, cmd.and_then(|c| c.user.as_deref()).or(Some(&s.user)))
+        && (eq(&f.user, cmd.and_then(|c| c.user.as_deref()).or(Some(&s.user))) || eq(&f.user, Some(person)))
+        && f.command.as_deref().is_none_or(command)
         && eq(&f.host, Some(&s.host))
         && eq(&f.session, Some(&s.uuid))
         && eq(&f.pane, s.tmux.pane.as_deref())

@@ -18,8 +18,18 @@ const q = (s: string) => new URLSearchParams(s);
 
 describe('filters', () => {
   it('round-trips through the URL and leaves defaults out', () => {
-    const s = stateFromQuery(q('q=needle&in=both&case=1&user=alice&exit=fail&cwd=%2Fsrv&pane=%253&hidden=1'));
-    expect(s).toMatchObject({ q: 'needle', in: 'both', case: true, user: 'alice', exit: 'fail', cwd: '/srv', pane: '%3', hidden: true });
+    const s = stateFromQuery(q('q=needle&in=both&case=1&user=alice&exit=fail&cwd=%2Fsrv&command=ssh%20db1&pane=%253&hidden=1'));
+    expect(s).toMatchObject({
+      q: 'needle',
+      in: 'both',
+      case: true,
+      user: 'alice',
+      exit: 'fail',
+      cwd: '/srv',
+      command: 'ssh db1',
+      pane: '%3',
+      hidden: true,
+    });
     expect(stateFromQuery(stateToQuery(s))).toEqual(s);
     expect(stateToQuery(EMPTY).toString()).toBe('');
   });
@@ -62,14 +72,15 @@ describe('filters', () => {
   });
 
   it('builds API parameters', () => {
-    const p = toSearchParams({ ...EMPTY, q: 'needle', in: 'out', exit: 'ok', pane: '%1' }, new Date(), { limit: 10 });
-    expect(p).toEqual({ in: 'out', q: 'needle', exit: 'ok', pane: '%1', limit: 10 });
+    const p = toSearchParams({ ...EMPTY, q: 'needle', in: 'out', exit: 'ok', command: 'ssh', pane: '%1' }, new Date(), { limit: 10 });
+    expect(p).toEqual({ in: 'out', q: 'needle', exit: 'ok', command: 'ssh', pane: '%1', limit: 10 });
   });
 
   it('lists and clears chips', () => {
-    const s = { ...EMPTY, user: 'bob', exit: 'fail', date: '30d' as const, hidden: true };
-    expect(chips(s, String).map((c) => c.label)).toEqual(['user: bob', 'last 30 days', 'exit ≠0', 'incl. hidden']);
+    const s = { ...EMPTY, user: 'bob', exit: 'fail', date: '30d' as const, command: 'ssh db1', hidden: true };
+    expect(chips(s, String).map((c) => c.label)).toEqual(['user: bob', 'last 30 days', 'exit ≠0', 'command: ssh db1', 'incl. hidden']);
     expect(clearFilter(s, 'user').user).toBe('');
+    expect(clearFilter(s, 'command').command).toBe('');
     expect(clearFilter(s, 'date')).toMatchObject({ date: 'any', from: null, to: null });
     expect(clearFilter(s, 'hidden').hidden).toBe(false);
   });

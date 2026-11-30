@@ -143,6 +143,7 @@ pub fn build_query(args: &SearchArgs, env: &Env) -> anyhow::Result<SearchQuery> 
         cwd,
         pane: args.pane.clone(),
         session: None,
+        command: args.command.clone().filter(|c| !c.is_empty()),
         include_hidden: false,
         tags: cinelog_web::api::types::normalize_tags(&args.tag).map_err(|e| anyhow::anyhow!("--tag: {e}"))?,
     };

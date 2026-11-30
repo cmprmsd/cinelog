@@ -1325,6 +1325,7 @@ pub struct SearchParams {
     pub target: Option<SearchIn>,
     /// Case-sensitive (default: Unicode case-insensitive).
     pub case: Option<bool>,
+    /// The command's user or the session's person (a TEAM root shell's member).
     pub user: Option<String>,
     pub host: Option<String>,
     /// `ts` lower bound, inclusive.
@@ -1339,6 +1340,9 @@ pub struct SearchParams {
     pub pane: Option<String>,
     /// Only this session (uuid).
     pub session: Option<String>,
+    /// Only commands whose typed or expanded text contains this (ASCII case-insensitive),
+    /// and their output.
+    pub command: Option<String>,
     /// Include hidden (`TERM=dumb` legacy) sessions.
     pub hidden: Option<bool>,
     /// Comma-separated tag names (at most 16): only hits that one non-deleted annotation

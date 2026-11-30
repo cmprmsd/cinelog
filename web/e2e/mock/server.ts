@@ -213,13 +213,15 @@ export async function startMock(opts: { port?: number; dist?: string } = {}): Pr
     for (const f of visible()) {
       const s = f.session;
       if (s.hidden && sp.get('hidden') !== 'true') continue;
-      if (sp.get('user') && s.user !== sp.get('user')) continue;
+      const person = s.sudo_user || s.claimed_user || s.user;
+      if (sp.get('user') && s.user !== sp.get('user') && person !== sp.get('user')) continue;
       if (sp.get('host') && s.host !== sp.get('host')) continue;
       if (sp.get('pane') && s.tmux.pane !== sp.get('pane')) continue;
       if (sp.get('session') && s.uuid !== sp.get('session')!.toLowerCase()) continue;
       for (const c of f.commands) {
         if (isForgottenCmd(s.uuid, c.seq)) continue;
         if (sp.get('cwd') && !underDir(c.cwd, sp.get('cwd')!)) continue;
+        if (sp.get('command') && !c.typed.toLowerCase().includes(sp.get('command')!.toLowerCase())) continue;
         if (exit === 'ok' && c.exit !== 0) continue;
         if (exit === 'fail' && (c.exit === null || c.exit === 0)) continue;
         if (exit && exit !== 'ok' && exit !== 'fail' && c.exit !== Number(exit)) continue;
