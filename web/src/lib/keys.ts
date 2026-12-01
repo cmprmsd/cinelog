@@ -9,6 +9,7 @@ export type Action =
   | 'open-result-tab'
   | 'next-hit'
   | 'prev-hit'
+  | 'find'
   | 'prev-chapter'
   | 'next-chapter'
   | 'toggle-play'
@@ -37,6 +38,7 @@ const PLAIN: Record<string, Action> = {
   o: 'open-result-tab',
   n: 'next-hit',
   N: 'prev-hit',
+  f: 'find',
   '[': 'prev-chapter',
   ']': 'next-chapter',
   ' ': 'toggle-play',
@@ -83,7 +85,8 @@ export const SHORTCUTS: readonly { keys: string[]; what: string }[] = [
   { keys: ['j', 'k'], what: 'Next / previous result' },
   { keys: ['Enter'], what: 'Open the result in the player' },
   { keys: ['o'], what: 'Open the result in a new tab' },
-  { keys: ['n', 'N'], what: 'Next / previous hit in the open session' },
+  { keys: ['f'], what: 'Find in the open recording' },
+  { keys: ['n', 'N'], what: 'Next / previous hit (or find match) in the open session' },
   { keys: ['[', ']'], what: 'Previous / next command' },
   { keys: ['Space'], what: 'Play / pause' },
   { keys: [',', '.'], what: 'Back / forward 5 s' },

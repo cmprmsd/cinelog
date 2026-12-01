@@ -138,6 +138,12 @@ impl Term {
         }
     }
 
+    /// The line (0-based, split at `\n`) where the first match in `hay` starts.
+    pub(crate) fn first_match_line(&self, hay: &str) -> Option<usize> {
+        let start = self.find(hay)?;
+        Some(hay.chars().take(start).filter(|&c| c == '\n').count())
+    }
+
     /// Literal substring match (wildcard characters in the term are plain characters).
     pub(crate) fn matches(&self, hay: &str) -> bool {
         self.find(hay).is_some()

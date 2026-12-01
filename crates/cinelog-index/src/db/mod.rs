@@ -13,6 +13,7 @@
 //! regexes in `index.redact` themselves; no default set exists.
 
 mod forget;
+mod lines;
 mod meta;
 mod query;
 mod text;

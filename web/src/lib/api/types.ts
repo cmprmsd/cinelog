@@ -308,7 +308,8 @@ session: string,
  */
 cmd_seq: number | null, 
 /**
- * Seek position: the command start, or the output chunk's first write.
+ * Seek position: the command start, or when the matched output line was on screen in
+ * full (output indexed before cinelog 1.2.1: its chunk's first line).
  */
 t: number, ts: number, user: string, host: string, 
 /**
@@ -473,7 +474,13 @@ hidden?: boolean,
  */
 tag?: string, 
 /**
- * 1…500, default 50.
+ * Output hits: one per matching line, each seeking to that line (`id`
+ * `o:<chunk>:<line>`), instead of one per chunk (find in a recording).
+ */
+lines?: boolean, 
+/**
+ * 1…500, default 50: commands and output chunks per page. With `lines` a page holds
+ * every matching line of its chunks, so it can have more hits.
  */
 limit?: number, cursor?: string, };
 

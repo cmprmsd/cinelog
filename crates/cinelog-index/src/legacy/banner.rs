@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::model::Stamp;
+use crate::model::{Chunk, Stamp};
 
 static BANNER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(Begin|End  ) \[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\]").expect("valid regex"));
@@ -162,21 +162,39 @@ pub(crate) fn parse_wall(s: &str) -> Option<i64> {
         .map(|z| z.timestamp().as_second())
 }
 
+/// Whether `line` is a banner that `is_banner` accepts (by wall clock).
+fn banner_line(line: &str, is_banner: &impl Fn(i64) -> bool) -> bool {
+    BANNER_LINE
+        .captures(line)
+        .and_then(|c| parse_wall(&c[1]))
+        .is_some_and(is_banner)
+}
+
 /// Drops the lines of the banners `is_banner` accepts (by wall clock) from rendered chunk
 /// text; `None` when nothing else is left.
 pub(crate) fn strip_banner_lines(text: &str, is_banner: impl Fn(i64) -> bool) -> Option<String> {
     if !text.contains("Begin [") && !text.contains("End   [") {
         return Some(text.to_owned());
     }
-    let banner = |l: &str| {
-        BANNER_LINE
-            .captures(l)
-            .and_then(|c| parse_wall(&c[1]))
-            .is_some_and(&is_banner)
-    };
-    let kept: Vec<&str> = text.split('\n').filter(|l| !banner(l)).collect();
+    let kept: Vec<&str> = text.split('\n').filter(|l| !banner_line(l, &is_banner)).collect();
     let out = kept.join("\n");
     (!out.trim().is_empty()).then_some(out)
+}
+
+/// [`strip_banner_lines`] for a chunk: its line times lose the dropped lines too.
+pub(crate) fn strip_banner_chunk(mut c: Chunk, is_banner: impl Fn(i64) -> bool) -> Option<Chunk> {
+    let text = strip_banner_lines(&c.text, &is_banner)?;
+    if text.len() != c.text.len() && !c.line_t.is_empty() {
+        c.line_t = c
+            .text
+            .split('\n')
+            .zip(&c.line_t)
+            .filter(|(l, _)| !banner_line(l, &is_banner))
+            .map(|(_, &t)| t)
+            .collect();
+    }
+    c.text = text;
+    Some(c)
 }
 
 /// OSC 0/2 (window title) extractor. Serializable for checkpoints.

@@ -110,7 +110,8 @@ CREATE TABLE outputs(
   ts REAL NOT NULL,
   line0 INT,                         -- ordinal of the first line in its owner's transcript
   kind TEXT NOT NULL CHECK(kind IN('primary','alt','gap','provisional')),
-  text TEXT NOT NULL);
+  text TEXT NOT NULL, line_dt BLOB);
+-- line_dt (v4): when each line of `text` was on screen in full (db/lines.rs); NULL: seek to `t`.
 CREATE INDEX outputs_cmd ON outputs(command_id);
 CREATE INDEX outputs_sess ON outputs(session_id, t);
 CREATE INDEX outputs_ts ON outputs(ts);

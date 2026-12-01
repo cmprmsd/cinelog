@@ -295,6 +295,61 @@ async fn search_hits_name_their_tmux_window_and_pane() {
     );
 }
 
+/// Find in a recording: `lines=true` gives every matching line its own hit, seeking to the
+/// moment that line was written rather than to the start of its chunk.
+#[tokio::test]
+async fn output_hits_seek_to_the_line_that_matched() {
+    use super::testkit::{cmd, done};
+    let kit = Kit::new(8);
+    let mut c = Cast::new(kit.dir.path(), 9, 80, 24, &Meta::default());
+    c.o(1.0, "$ apt install a b\r\n");
+    c.m(1.01, &cmd(1, 100, 1, "apt install a b"));
+    c.o(2.0, "Reading lists\r\n");
+    c.o(5.0, "Successfully added a\r\n");
+    c.o(9.0, "Successfully added b\r\n");
+    c.m(9.5, &done(1, 100, 1, 0));
+    c.exit(10.0);
+    kit.index(&c.path, None);
+    let base = format!("/search?q=successfully+added&in=out&session={}", uuid(9));
+    let seeks = |v: &Value| -> Vec<(String, f64, String)> {
+        v["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                let marked = h["snippet"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["text"].as_str().unwrap());
+                (
+                    h["id"].as_str().unwrap().to_owned(),
+                    (h["t"].as_f64().unwrap() * 1000.0).round() / 1000.0,
+                    marked.collect(),
+                )
+            })
+            .collect()
+    };
+
+    let one = seeks(&kit.json(&base).await);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert_eq!(
+        (one[0].1, one[0].2.as_str()),
+        (5.0, "Successfully added a"),
+        "the first matching line"
+    );
+    let id = one[0].0.clone();
+
+    let all = seeks(&kit.json(&format!("{base}&lines=true")).await);
+    assert_eq!(
+        all,
+        [
+            (format!("{id}:1"), 5.0, "Successfully added a".to_owned()),
+            (format!("{id}:2"), 9.0, "Successfully added b".to_owned()),
+        ]
+    );
+}
+
 /// Session 5: `ls`, an hour of idle background output (unattributed), a leading-space
 /// command (`skip` marker, no command row) and `echo secret-token`, with tmux window names
 /// before the first and inside the last command.

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::exact::{XChunk, XStamp};
+use super::exact::{F64, XChunk, XStamp};
 use crate::model::{Chunk, ChunkKind, OutputStats, Owner, RenderOptions, Stamp};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +27,10 @@ struct OpenChunk {
     at: XStamp,
     text: String,
     lines: usize,
+    /// `t` of each line; shorter than `lines` when resumed from a checkpoint written
+    /// before line times (the chunk then has none).
+    #[serde(default)]
+    line_t: Vec<F64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -83,8 +87,9 @@ impl Chunker {
         true
     }
 
-    /// Appends one finished logical line (already trimmed) of `owner`'s primary output.
-    pub(crate) fn line(&mut self, opts: &RenderOptions, owner: Owner, text: &str, at: Stamp) {
+    /// Appends one finished logical line (already trimmed) of `owner`'s primary output, first
+    /// written at `at` (a new chunk's `t`) and complete at `done` (its line time).
+    pub(crate) fn line(&mut self, opts: &RenderOptions, owner: Owner, text: &str, at: Stamp, done: f64) {
         if !self.admit(opts, owner, text.len()) {
             return;
         }
@@ -103,6 +108,7 @@ impl Chunker {
                 o.text.push('\n');
                 o.text.push_str(text);
                 o.lines += 1;
+                o.line_t.push(F64::new(done));
                 o
             }
             // A chunk starts at its first non-blank line, so its `t` is a real write.
@@ -113,6 +119,7 @@ impl Chunker {
                 at: at.into(),
                 text: text.to_owned(),
                 lines: 1,
+                line_t: vec![F64::new(done)],
             }),
         };
         if o.text.len() >= opts.chunk_bytes || o.lines >= opts.chunk_lines {
@@ -141,6 +148,7 @@ impl Chunker {
                     c.text.push('\n');
                     c.text.push_str(&text);
                     c.lines += 1;
+                    c.line_t.push(F64::new(at.t));
                     c
                 }
                 None => cur.insert(OpenChunk {
@@ -149,6 +157,7 @@ impl Chunker {
                     at: at.into(),
                     text,
                     lines: 1,
+                    line_t: vec![F64::new(at.t)],
                 }),
             };
             if c.text.len() >= opts.chunk_bytes || c.lines >= opts.chunk_lines {
@@ -173,6 +182,12 @@ impl Chunker {
         if o.text.is_empty() {
             return;
         }
+        // Lines and times stay aligned unless the chunk was resumed without its times.
+        let line_t = if o.line_t.len() == o.lines {
+            fit_lines(o.line_t.into_iter().map(F64::get).collect(), &o.text)
+        } else {
+            Vec::new()
+        };
         self.done.push(
             Chunk {
                 kind,
@@ -181,6 +196,7 @@ impl Chunker {
                 ts: Stamp::from(o.at).ts,
                 line0: o.line0,
                 text: o.text,
+                line_t,
             }
             .into(),
         );
@@ -197,18 +213,33 @@ impl Chunker {
         }
     }
 
-    /// The open chunk of `owner`: (line0, time, text).
-    pub(crate) fn open_of(&self, owner: Owner) -> Option<(u64, Stamp, &str)> {
-        self.open
-            .as_ref()
-            .filter(|o| o.owner == owner)
-            .map(|o| (o.line0, o.at.into(), o.text.as_str()))
+    /// The open chunk of `owner`: (line0, time, text, line times).
+    pub(crate) fn open_of(&self, owner: Owner) -> Option<(u64, Stamp, &str, Vec<f64>)> {
+        self.open.as_ref().filter(|o| o.owner == owner).map(|o| {
+            let line_t = if o.line_t.len() == o.lines {
+                o.line_t.iter().map(|t| t.get()).collect()
+            } else {
+                Vec::new()
+            };
+            (o.line0, o.at.into(), o.text.as_str(), line_t)
+        })
     }
 
     /// Ordinal the next primary line of `owner` gets.
     pub(crate) fn next_line(&self, owner: Owner) -> u64 {
         self.stats(owner).lines
     }
+}
+
+/// `line_t` cut to the lines of `text` (trailing blank lines were trimmed off it); empty
+/// when it does not cover them all (a chunk resumed from a checkpoint without line times).
+pub(crate) fn fit_lines(mut line_t: Vec<f64>, text: &str) -> Vec<f64> {
+    let n = text.split('\n').count();
+    if line_t.len() < n {
+        return Vec::new();
+    }
+    line_t.truncate(n);
+    line_t
 }
 
 #[cfg(test)]
@@ -233,11 +264,11 @@ mod tests {
         let o = opts();
         let mut c = Chunker::default();
         let a = Owner::Command(1);
-        c.line(&o, a, "", at(0.0));
+        c.line(&o, a, "", at(0.0), 0.0);
         for (i, l) in ["one", "", "two", "three"].iter().enumerate() {
-            c.line(&o, a, l, at(1.0 + i as f64));
+            c.line(&o, a, l, at(1.0 + i as f64), 1.0 + i as f64);
         }
-        c.line(&o, Owner::Gap, "$ prompt", at(9.0));
+        c.line(&o, Owner::Gap, "$ prompt", at(9.0), 9.0);
         c.close();
         let got = c.take();
         let view: Vec<_> = got
@@ -261,15 +292,15 @@ mod tests {
         let o = opts();
         let mut c = Chunker::default();
         let a = Owner::Command(7);
-        c.line(&o, a, "0123456789abcdef", at(0.0));
+        c.line(&o, a, "0123456789abcdef", at(0.0), 0.0);
         assert_eq!(c.take().len(), 1, "a full chunk closes at chunk_bytes");
-        c.line(&o, a, "0123456789abcdefghijklmnop", at(1.0));
-        c.line(&o, a, "dropped", at(2.0));
-        c.line(&o, a, "x", at(3.0));
+        c.line(&o, a, "0123456789abcdefghijklmnop", at(1.0), 1.0);
+        c.line(&o, a, "dropped", at(2.0), 2.0);
+        c.line(&o, a, "x", at(3.0), 3.0);
         assert!(c.stats(a).truncated);
         assert_eq!(c.stats(a).bytes, 16);
         for _ in 0..10 {
-            c.line(&o, Owner::Gap, "gap output is never capped", at(4.0));
+            c.line(&o, Owner::Gap, "gap output is never capped", at(4.0), 4.0);
         }
         c.close();
         assert!(!c.stats(Owner::Gap).truncated);
@@ -283,15 +314,15 @@ mod tests {
             gap_output: false,
             ..opts()
         };
-        c.line(&gap_off, Owner::Gap, "prompt", at(0.0));
-        c.line(&gap_off, Owner::Command(1), "kept", at(0.0));
+        c.line(&gap_off, Owner::Gap, "prompt", at(0.0), 0.0);
+        c.line(&gap_off, Owner::Command(1), "kept", at(0.0), 0.0);
         c.close();
         assert_eq!(c.take().len(), 1);
         let off = RenderOptions {
             output: false,
             ..opts()
         };
-        c.line(&off, Owner::Command(1), "nothing", at(0.0));
+        c.line(&off, Owner::Command(1), "nothing", at(0.0), 0.0);
         c.alt(&off, Owner::Command(1), vec![("alt".into(), at(0.0))]);
         c.close();
         assert!(c.take().is_empty());
@@ -302,8 +333,8 @@ mod tests {
         let o = opts();
         let mut c = Chunker::default();
         for seq in 1..=1000 {
-            c.line(&o, Owner::Gap, "$ x", at(0.0));
-            c.line(&o, Owner::Command(seq), "out", at(0.0));
+            c.line(&o, Owner::Gap, "$ x", at(0.0), 0.0);
+            c.line(&o, Owner::Command(seq), "out", at(0.0), 0.0);
             c.close();
             c.forget(Owner::Command(seq));
         }
@@ -319,7 +350,7 @@ mod tests {
         let o = opts();
         let mut c = Chunker::default();
         let a = Owner::Command(2);
-        c.line(&o, a, "primary", at(0.0));
+        c.line(&o, a, "primary", at(0.0), 0.0);
         c.alt(&o, a, vec![("a".into(), at(1.0)), ("b".into(), at(1.5))]);
         c.alt(&o, a, vec![("c".into(), at(2.0))]);
         c.close();

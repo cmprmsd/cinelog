@@ -129,6 +129,7 @@ fn chunk(cmd_seq: Option<Seq>, t: f64, text: &str) -> Chunk {
         ts: T0 + t,
         line0: 0,
         text: text.into(),
+        line_t: Vec::new(),
     }
 }
 
@@ -587,6 +588,102 @@ fn command_filter_keeps_matching_commands_and_their_output() {
 }
 
 #[test]
+fn output_hits_seek_to_the_matching_line() {
+    let env = Env::new();
+    let mut w = env.writer();
+    let mut b = IndexBatch::new(session(&env, U1));
+    b.commands = vec![command(1, "apt install", 10.0)];
+    let mut timed = chunk(
+        Some(1),
+        11.0,
+        "Reading lists\nSuccessfully added foo\nnoise\nsuccessfully added bar",
+    );
+    timed.line_t = vec![11.0, 12.5, 13.0, 20.25];
+    // Indexed before line times (or redacted across a line break): every line seeks to `t`.
+    let untimed = chunk(Some(1), 30.0, "x\nSuccessfully added baz");
+    let mut skewed = chunk(Some(1), 40.0, "one line, Successfully added qux");
+    skewed.line_t = vec![40.0, 41.0];
+    b.chunks = vec![timed, untimed, skewed];
+    w.apply(&b).unwrap();
+    let r = env.reader();
+    let mark = |pre: &str, hit: &str, post: &str| format!("{pre}{SNIPPET_OPEN}{hit}{SNIPPET_CLOSE}{post}");
+
+    let mut q = SearchQuery::new("successfully added");
+    q.target = SearchTarget::Output;
+    let got: Vec<_> = r.search(&q).unwrap().hits.iter().map(|h| (h.t, h.line)).collect();
+    assert_eq!(
+        got,
+        [(40.0, Some(0)), (30.0, Some(1)), (12.5, Some(1))],
+        "the first match's line"
+    );
+
+    q.per_line = true;
+    let page = r.search(&q).unwrap();
+    let got: Vec<_> = page
+        .hits
+        .iter()
+        .map(|h| (h.id, h.t, h.line, h.snippet.clone().unwrap()))
+        .collect();
+    let id = |i: usize| page.hits[i].id;
+    assert_eq!(
+        got,
+        [
+            (id(0), 40.0, Some(0), mark("one line, ", "Successfully added", " qux")),
+            (id(1), 30.0, Some(1), mark("", "Successfully added", " baz")),
+            (id(2), 12.5, Some(1), mark("", "Successfully added", " foo")),
+            (id(2), 20.25, Some(3), mark("", "successfully added", " bar")),
+        ]
+    );
+
+    // A page counts rows: it never ends between two lines of one chunk.
+    q.limit = 2;
+    let first = r.search(&q).unwrap();
+    assert_eq!(first.hits.len(), 2);
+    q.cursor = first.next;
+    let second = r.search(&q).unwrap();
+    assert_eq!(
+        second.hits.iter().map(|h| h.line).collect::<Vec<_>>(),
+        [Some(1), Some(3)]
+    );
+    assert!(second.next.is_none());
+
+    // Short terms (the scan path) seek the same way.
+    let mut q = SearchQuery::new("ba");
+    q.target = SearchTarget::Output;
+    q.per_line = true;
+    let got: Vec<_> = r.search(&q).unwrap().hits.iter().map(|h| (h.t, h.line)).collect();
+    assert_eq!(got, [(30.0, Some(1)), (20.25, Some(3))]);
+}
+
+#[test]
+fn per_line_pages_stop_after_the_chunk_that_reaches_the_cap() {
+    let env = Env::new();
+    let mut w = env.writer();
+    let mut b = IndexBatch::new(session(&env, U1));
+    b.commands = vec![command(1, "apt install", 1.0)];
+    let text: Vec<String> = (0..CHUNK_LINES).map(|i| format!("added {i}")).collect();
+    b.chunks = (0..20)
+        .map(|i| chunk(Some(1), 2.0 + f64::from(i), &text.join("\n")))
+        .collect();
+    w.apply(&b).unwrap();
+    let r = env.reader();
+    let mut q = SearchQuery::new("added");
+    q.target = SearchTarget::All;
+    q.per_line = true;
+    q.limit = 50;
+    let first = r.search(&q).unwrap();
+    let chunks = LINE_HITS_PER_PAGE.div_ceil(CHUNK_LINES);
+    assert_eq!(first.hits.len(), chunks * CHUNK_LINES, "whole chunks only");
+    assert!(first.next.is_some());
+    q.cursor = first.next;
+    let second = r.search(&q).unwrap();
+    assert_eq!(second.hits.len(), (20 - chunks) * CHUNK_LINES);
+    assert!(second.next.is_none());
+    let ids = |p: &SearchPage| p.hits.iter().map(|h| h.id).collect::<std::collections::BTreeSet<_>>();
+    assert!(ids(&first).is_disjoint(&ids(&second)));
+}
+
+#[test]
 fn empty_term_lists_newest_commands_with_pagination() {
     let env = Env::new();
     let mut w = env.writer();
@@ -700,6 +797,18 @@ fn explain_query_plans() {
             "{kind:?} scan sorts: {p:?}"
         );
         assert!(p.iter().any(|l| l.contains("_ts")), "{kind:?} scan: {p:?}");
+        // One session (find in a recording): its rows by the session index, not a walk of
+        // every newer row of every session.
+        let sid = if kind == HitKind::Command { "c" } else { "o" };
+        let one = format!(
+            " AND s.hidden = 0 AND {sid}.session_id = (SELECT id FROM sessions WHERE uuid = ?2) AND s.uuid = ?2"
+        );
+        let p = plan(&scan_sql(kind, "LIKE", &one, false));
+        assert!(p.iter().any(|l| l.contains("_sess")), "{kind:?} session scan: {p:?}");
+        assert!(
+            p.iter().all(|l| !l.contains("_ts") && !table_scan.is_match(l)),
+            "{kind:?} session scan: {p:?}"
+        );
     }
     // A tag filter: the trigram lookups still drive the candidates; a short-term scan of a
     // small admitted set looks the rows up by id instead of walking a table.

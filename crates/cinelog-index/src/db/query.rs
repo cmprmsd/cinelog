@@ -25,10 +25,11 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, InterruptHandle, OptionalExtension, Row, Rows, params, params_from_iter};
 
 use super::forget::{Echo, ForgetSet, chunk_runs_past};
+use super::lines;
 use super::text::Term;
 use super::{
     LEGACY_SELECT, TOMBSTONE, U64, legacy_from_row, meta, opt_u64_at, parse_at, path_at, read_meta_forgotten, u64_at,
@@ -37,8 +38,9 @@ use crate::api::Searcher;
 use crate::error::{IndexError, Result};
 use crate::model::{
     CANDIDATE_CAP, ChunkKind, Command, Cursor, DbPaths, EntryDetail, EntryRef, ExitFilter, HitKind, IndexStatus,
-    LegacyImportRow, LegacyProgress, LegacyStatus, LiveLag, SHORT_TERM_SCAN, SearchFilters, SearchHit, SearchPage,
-    SearchQuery, SearchTarget, SessionCounts, SessionState, SessionSummary, TAG_FILTER_CAP, TmuxLocation, info_keys,
+    LINE_HITS_PER_PAGE, LegacyImportRow, LegacyProgress, LegacyStatus, LiveLag, SHORT_TERM_SCAN, SearchFilters,
+    SearchHit, SearchPage, SearchQuery, SearchTarget, SessionCounts, SessionState, SessionSummary, TAG_FILTER_CAP,
+    TmuxLocation, info_keys, rows_end,
 };
 use crate::schema::{self, Access, DbKind};
 
@@ -59,9 +61,12 @@ pub(crate) struct SqliteSearcher {
 /// Columns of a command hit, in the order [`cmd_hit`] reads them.
 const CMD_COLS: &str = "c.id, c.ts_start, c.t_start, c.t_end, c.seq, c.exit, c.cwd, c.typed, c.expanded,
     ifnull(c.user, s.user), c.approx, c.confidence, s.uuid, s.host";
-/// Columns of an output hit, in the order [`out_hit`] reads them.
+/// Columns of an output hit, in the order [`out_hit`] reads them, then `o.line_dt`
+/// ([`LINE_DT_COL`]).
 const OUT_COLS: &str = "o.id, o.ts, o.t, o.kind, s.uuid, s.host, ifnull(c.user, s.user), c.seq, c.exit, c.cwd,
-    c.typed, c.approx, c.confidence";
+    c.typed, c.approx, c.confidence, o.line_dt";
+/// Index of `o.line_dt` in [`OUT_COLS`]; `o.text` follows it where a query selects it.
+const LINE_DT_COL: usize = 13;
 
 const fn kind_rank(k: HitKind) -> u8 {
     match k {
@@ -202,12 +207,18 @@ impl Cond {
 
     /// The §6.5 filters, the tag filter's targets and the page cursor for a stream of `kind`.
     fn filters(&mut self, f: &SearchFilters, kind: HitKind, cursor: Option<Cursor>, tagged: Option<&Tagged>) {
-        let (ts, id) = match kind {
-            HitKind::Command => ("c.ts_start", "c.id"),
-            HitKind::Output => ("o.ts", "o.id"),
+        let (ts, id, sid) = match kind {
+            HitKind::Command => ("c.ts_start", "c.id", "c.session_id"),
+            HitKind::Output => ("o.ts", "o.id", "o.session_id"),
         };
         if !f.include_hidden {
             self.push("s.hidden = 0".into());
+        }
+        // Also on the row's own column, so a one-session scan reads that session's rows
+        // through its index (`commands_sess`, `outputs_sess`).
+        if let Some(v) = &f.session {
+            let p = self.bind(v.clone());
+            self.push(format!("{sid} = (SELECT id FROM sessions WHERE uuid = {p})"));
         }
         if let Some(v) = &f.user {
             let p = self.bind(v.clone());
@@ -377,6 +388,7 @@ fn cmd_hit(r: &Row<'_>) -> rusqlite::Result<CmdRow> {
             snippet: None,
             chunk_kind: None,
             tags: Vec::new(),
+            line: None,
         },
     })
 }
@@ -399,6 +411,7 @@ fn out_hit(r: &Row<'_>) -> rusqlite::Result<SearchHit> {
         confidence: r.get(12)?,
         snippet: None,
         tags: Vec::new(),
+        line: None,
     })
 }
 
@@ -527,6 +540,11 @@ impl<'f> Echoes<'f> {
 #[derive(Default)]
 struct Stream {
     hits: Vec<SearchHit>,
+    /// Rows the hits came from (more than one hit per row with `per_line`).
+    rows: usize,
+    /// Stopped at [`LINE_HITS_PER_PAGE`] before `want` rows: nothing after its last row is
+    /// known, so the page ends there.
+    full: bool,
     partial: bool,
     capped: bool,
 }
@@ -748,7 +766,8 @@ impl SqliteSearcher {
                 }
             }
             out.hits.push(c.hit);
-            if out.hits.len() >= want {
+            out.rows += 1;
+            if out.rows >= want {
                 break;
             }
         }
@@ -757,6 +776,7 @@ impl SqliteSearcher {
 
     /// Walks output rows; `text_col` is the index of `o.text` in the row, or `None` to load
     /// the text per hit (indexed path: the candidate sort must not carry chunk texts).
+    /// `per_line`: a hit per matching line ([`SearchQuery::per_line`]).
     #[allow(clippy::too_many_arguments)]
     fn take_outputs(
         &self,
@@ -767,6 +787,7 @@ impl SqliteSearcher {
         term: &Term,
         forget: &ForgetSet,
         want: usize,
+        per_line: bool,
     ) -> Result<()> {
         let mut st = self.conn.prepare_cached(sql)?;
         let mut text_of = self.conn.prepare_cached("SELECT text FROM outputs WHERE id = ?1")?;
@@ -793,9 +814,39 @@ impl SqliteSearcher {
             if (stripped || term.needs_post_filter()) && !term.matches(&text) {
                 continue;
             }
-            h.snippet = term.snippet(&text);
-            out.hits.push(h);
-            if out.hits.len() >= want {
+            // Anything but a blob (a damaged row) means no line times, never a failed search.
+            let blob = match r.get_ref(LINE_DT_COL)? {
+                ValueRef::Blob(b) => Some(b),
+                _ => None,
+            };
+            let times = lines::decode(h.t, blob, text.split('\n').count());
+            let first = out.hits.len();
+            if per_line {
+                for (i, line) in text.split('\n').enumerate() {
+                    if let Some(snippet) = term.snippet(line) {
+                        out.hits.push(SearchHit {
+                            t: lines::line_time(h.t, times.as_deref(), i),
+                            snippet: Some(snippet),
+                            line: u32::try_from(i).ok(),
+                            ..h.clone()
+                        });
+                    }
+                }
+            }
+            // One hit for the chunk, also when the match runs over a line break.
+            if out.hits.len() == first {
+                let line = term.first_match_line(&text).unwrap_or(0);
+                h.t = lines::line_time(h.t, times.as_deref(), line);
+                h.line = u32::try_from(line).ok();
+                h.snippet = term.snippet(&text);
+                out.hits.push(h);
+            }
+            out.rows += 1;
+            if out.rows >= want {
+                break;
+            }
+            if per_line && out.hits.len() >= LINE_HITS_PER_PAGE {
+                out.full = true;
                 break;
             }
         }
@@ -832,7 +883,7 @@ impl SqliteSearcher {
                      CROSS JOIN sessions s ON s.id = o.session_id LEFT JOIN commands c ON c.id = o.command_id
                      ORDER BY j.key"
                 );
-                self.take_outputs(&mut s, &sql, &params, None, term, forget, want)?;
+                self.take_outputs(&mut s, &sql, &params, None, term, forget, want, q.per_line)?;
             }
         }
         s.capped = capped;
@@ -851,14 +902,26 @@ impl SqliteSearcher {
         cond.filters(&q.filters, kind, q.cursor, tagged);
         let want = q.limit + 1;
         self.stream(|out| {
-            let walk_ts = match tagged {
-                Some(t) => !self.few_tagged(t, kind)?,
-                None => true,
-            };
+            // One session (find in a recording) is read through its own index, not by
+            // walking every newer row of every session within the time budget.
+            let walk_ts = q.filters.session.is_none()
+                && match tagged {
+                    Some(t) => !self.few_tagged(t, kind)?,
+                    None => true,
+                };
             let sql = scan_sql(kind, term.op(), &cond.and(), walk_ts);
             match kind {
                 HitKind::Command => self.take_commands(out, &sql, &cond.params, term, forget, want),
-                HitKind::Output => self.take_outputs(out, &sql, &cond.params, Some(13), term, forget, want),
+                HitKind::Output => self.take_outputs(
+                    out,
+                    &sql,
+                    &cond.params,
+                    Some(LINE_DT_COL + 1),
+                    term,
+                    forget,
+                    want,
+                    q.per_line,
+                ),
             }
         })
     }
@@ -1027,6 +1090,11 @@ impl Searcher for SqliteSearcher {
         }
         let streams = self.search_streams(q, &term, &forget, tagged.as_ref())?;
         drop(tx);
+        let full_rows: Vec<(HitKind, i64)> = streams
+            .iter()
+            .filter(|s| s.full)
+            .filter_map(|s| s.hits.last().map(|h| (h.kind, h.id)))
+            .collect();
 
         let mut page = SearchPage {
             partial: streams.iter().any(|s| s.partial),
@@ -1034,13 +1102,23 @@ impl Searcher for SqliteSearcher {
             ..SearchPage::default()
         };
         let mut hits: Vec<SearchHit> = streams.into_iter().flat_map(|s| s.hits).collect();
+        // Stable: the line hits of one chunk share its key and stay in line order.
         hits.sort_by(|a, b| {
             b.ts.total_cmp(&a.ts)
                 .then(kind_rank(b.kind).cmp(&kind_rank(a.kind)))
                 .then(b.id.cmp(&a.id))
         });
-        let more = hits.len() > q.limit;
-        hits.truncate(q.limit);
+        let mut keep = rows_end(&hits, q.limit);
+        let mut more = hits.len() > keep;
+        for row in full_rows {
+            if let Some(end) = hits.iter().rposition(|h| (h.kind, h.id) == row)
+                && end < keep
+            {
+                keep = end + 1;
+                more = true;
+            }
+        }
+        hits.truncate(keep);
         page.next = more.then(|| hits.last()).flatten().map(|h| Cursor {
             ts: h.ts,
             kind: h.kind,

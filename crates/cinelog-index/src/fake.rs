@@ -611,6 +611,7 @@ impl Searcher for MemIndex {
                         approx: c.approx,
                         confidence: c.confidence,
                         tags: Vec::new(),
+                        line: None,
                     });
                 }
             }
@@ -626,7 +627,10 @@ impl Searcher for MemIndex {
                 {
                     continue;
                 }
-                hits.push(SearchHit {
+                let lines: Vec<&str> = ch.text.split('\n').collect();
+                let timed = ch.line_t.len() == lines.len();
+                let at = |i: usize| if timed { ch.line_time(i) } else { ch.t };
+                let hit = SearchHit {
                     kind: HitKind::Output,
                     id: *id,
                     session_uuid: uuid.clone(),
@@ -638,12 +642,37 @@ impl Searcher for MemIndex {
                     exit: cmd.and_then(|c| c.exit),
                     cwd: cmd.and_then(|c| c.cwd.clone()),
                     typed: cmd.map(|c| c.typed.clone()),
-                    snippet: snippet(&ch.text, &needle, q.case_sensitive),
+                    snippet: None,
                     chunk_kind: Some(ch.kind),
                     approx: cmd.is_some_and(|c| c.approx),
                     confidence: cmd.and_then(|c| c.confidence),
                     tags: Vec::new(),
-                });
+                    line: None,
+                };
+                let first = hits.len();
+                if q.per_line {
+                    for (i, l) in lines.iter().enumerate() {
+                        if fold(l, q.case_sensitive).contains(&needle) {
+                            hits.push(SearchHit {
+                                t: at(i),
+                                snippet: snippet(l, &needle, q.case_sensitive),
+                                line: u32::try_from(i).ok(),
+                                ..hit.clone()
+                            });
+                        }
+                    }
+                }
+                if hits.len() == first {
+                    let folded = fold(&ch.text, q.case_sensitive);
+                    let byte = folded.find(&needle).unwrap_or(0);
+                    let line = folded[..byte].matches('\n').count();
+                    hits.push(SearchHit {
+                        t: at(line),
+                        snippet: snippet(&ch.text, &needle, q.case_sensitive),
+                        line: u32::try_from(line).ok(),
+                        ..hit
+                    });
+                }
             }
         }
         let key = |h: &SearchHit| (h.ts, h.kind == HitKind::Output, h.id);
@@ -658,9 +687,32 @@ impl Searcher for MemIndex {
                 k.0 < ck.0 || (k.0 == ck.0 && (k.1, k.2) < (ck.1, ck.2))
             });
         }
-        let capped = hits.len() > CANDIDATE_CAP || tags_capped;
-        let more = hits.len() > q.limit;
-        hits.truncate(q.limit);
+        let same_row = |a: &SearchHit, b: &SearchHit| (a.kind, a.id) == (b.kind, b.id);
+        let rows = hits
+            .iter()
+            .enumerate()
+            .filter(|(i, h)| *i == 0 || !same_row(&hits[i - 1], h))
+            .count();
+        let capped = rows > CANDIDATE_CAP || tags_capped;
+        let mut keep = rows_end(&hits, q.limit);
+        let mut more = hits.len() > keep;
+        // The output stream stops after the chunk that reaches the per-line cap.
+        if q.per_line {
+            let mut out_hits = 0;
+            let cut = (0..keep).find(|&i| {
+                let h = &hits[i];
+                if h.kind != HitKind::Output {
+                    return false;
+                }
+                out_hits += 1;
+                out_hits >= LINE_HITS_PER_PAGE && hits.get(i + 1).is_none_or(|n| !same_row(n, h))
+            });
+            if let Some(i) = cut {
+                keep = i + 1;
+                more = true;
+            }
+        }
+        hits.truncate(keep);
         for h in &mut hits {
             h.tags = st.command_tags(&h.session_uuid, h.cmd_seq);
         }
@@ -1097,6 +1149,8 @@ impl PlainTranscript {
                 ts: o.at.ts,
                 line0: o.line0,
                 text: o.text,
+                // The plain fake keeps no line times; readers fall back to `t`.
+                line_t: Vec::new(),
             });
         }
     }
@@ -1266,6 +1320,7 @@ impl Transcript for PlainTranscript {
             ts: at.ts,
             line0: self.s.open.as_ref().map_or(lines, |o| o.line0),
             text,
+            line_t: Vec::new(),
         }]
     }
 
@@ -1382,6 +1437,55 @@ mod tests {
     }
 
     #[test]
+    fn mem_index_output_hits_seek_to_their_line() {
+        let mut w = MemIndex::new();
+        let r = w.clone();
+        let mut b = IndexBatch::new(session("s1"));
+        b.commands = vec![command(1, "apt install", 1.0)];
+        let ch = |t: f64, text: &str, line_t: Vec<f64>| Chunk {
+            kind: ChunkKind::Primary,
+            cmd_seq: Some(1),
+            t,
+            ts: 1000.0 + t,
+            line0: 0,
+            text: text.into(),
+            line_t,
+        };
+        b.chunks = vec![
+            ch(2.0, "x\nadded a\ny\nadded b", vec![2.0, 3.5, 4.0, 6.0]),
+            ch(9.0, "z\nadded c", Vec::new()),
+        ];
+        w.apply(&b).unwrap();
+        let mut q = SearchQuery::new("ADDED");
+        q.target = SearchTarget::Output;
+        let got: Vec<_> = r.search(&q).unwrap().hits.iter().map(|h| (h.t, h.line)).collect();
+        assert_eq!(got, [(9.0, Some(1)), (3.5, Some(1))]);
+        q.per_line = true;
+        q.limit = 1;
+        let p1 = r.search(&q).unwrap();
+        assert_eq!(p1.hits.len(), 1);
+        q.cursor = p1.next;
+        let got: Vec<_> = r.search(&q).unwrap().hits.iter().map(|h| (h.t, h.line)).collect();
+        assert_eq!(got, [(3.5, Some(1)), (6.0, Some(3))], "the whole chunk on one page");
+
+        // Like the real searcher, a page ends after the chunk that reaches the line cap.
+        let mut b = IndexBatch::new(session("s2"));
+        b.commands = vec![command(1, "make", 1.0)];
+        let text = vec!["added"; CHUNK_LINES].join("\n");
+        b.chunks = (0..20).map(|i| ch(2.0 + f64::from(i), &text, Vec::new())).collect();
+        w.apply(&b).unwrap();
+        let mut q = SearchQuery::new("added");
+        q.target = SearchTarget::Output;
+        q.per_line = true;
+        q.limit = 50;
+        q.filters.session = Some("s2".into());
+        let first = r.search(&q).unwrap();
+        assert_eq!(first.hits.len(), LINE_HITS_PER_PAGE.div_ceil(CHUNK_LINES) * CHUNK_LINES);
+        q.cursor = first.next;
+        assert_eq!(r.search(&q).unwrap().hits.len(), 20 * CHUNK_LINES - first.hits.len());
+    }
+
+    #[test]
     fn mem_index_search_forget_and_meta() {
         let mut w = MemIndex::new();
         let r = w.clone();
@@ -1394,6 +1498,7 @@ mod tests {
             ts: 1005.5,
             line0: 0,
             text: "a NEEDLE in the output".into(),
+            line_t: Vec::new(),
         }];
         w.apply(&b).unwrap();
 

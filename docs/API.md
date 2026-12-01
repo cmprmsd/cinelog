@@ -261,17 +261,27 @@ to it, PROTOCOL.md §4.4); a pane its `index` in the window; a node `sudo_user` 
   added or removed between pages can add or drop later hits but never repeats one.
   `cinelog search --tag TAG` (repeatable or comma-separated, same semantics) applies it to
   the local database and, with `--team`, sends it as `tag=`.
-- `limit` 1–500, default 50; `cursor`.
-- Order: newest `ts` first. `partial`: a term under 3 characters ran the 500 ms
+- `lines=true`: output hits come one per matching **line** instead of one per chunk, each
+  with its own `t` (when that line was on screen in full), its own snippet and the `id`
+  `o:<n>:<line>` (0-based line of the chunk). A match that runs over a line break still
+  gives one hit for its chunk. The web UI's find in a recording uses it with `session=`.
+- `limit` 1–500, default 50: commands and output chunks per page. With `lines=true` a page
+  holds every matching line of its chunks, so it can have more hits; it never ends inside a
+  chunk; `cursor`.
+- Order: newest `ts` first (a chunk's line hits share its `ts` and come in line order). `partial`: a term under 3 characters ran the 500 ms
   newest-first scan and stopped early. `capped`: more than 5000 candidates, refine.
 - `SearchHit.snippet` is a list of `SnippetPart {text, hit}`: for command hits, `typed`
   with every match marked; for output hits, the text around the first match. The server
   builds it from SQLite `snippet()` with the private-use sentinels U+E000/U+E001
   (`api::types::split_snippet`); sentinels never reach the client. Render each part as a
   text node, inside `<mark>` when `hit`.
-- `SearchHit.t` is the seek position (command start, or the output chunk's first write);
-  `id` (`c:<n>` / `o:<n>`) is a stable list key; results of one command can be grouped by
-  `(session, cmd_seq)`.
+- `SearchHit.t` is the seek position: the command start, or the time of the output line with
+  the (first) match: its last print, when its final text was on screen (a progress line
+  redrawn with `\r` is complete long after it started). index.db keeps a time per output
+  line since schema 4 (`outputs.line_dt`, cinelog 1.2.1); output indexed before seeks to its
+  chunk's first line until `cinelog index --rebuild`. `ts` stays the command's or chunk's (the sort key and the
+  cursor). `id` (`c:<n>` / `o:<n>`, `o:<n>:<line>` with `lines=true`) is a stable list
+  key; results of one command can be grouped by `(session, cmd_seq)`.
 - `SearchHit.tags`: the tags of the non-deleted command annotations on the hit's command
   (output hits: the owning command), sorted, without duplicates; `[]` for gap output and
   unannotated commands. Span annotations do not count here (they are not tied to a

@@ -335,6 +335,7 @@ impl TestPipeline {
             ts: self.ts(t),
             line0: 0,
             text,
+            line_t: Vec::new(),
         })
     }
 

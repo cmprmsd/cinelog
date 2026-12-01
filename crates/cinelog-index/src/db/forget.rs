@@ -322,7 +322,7 @@ pub(crate) fn chunk_runs_past(conn: &Connection, id: i64, a: f64) -> Result<bool
 /// It does when no chunk of its group starts at `?2` and its command ended after `?2`, or the
 /// command is open (unattributed output always is) and a later chunk of the group exists or
 /// the session is over.
-pub(crate) const BLANK_STRADDLING: &str = "UPDATE outputs SET text = '' WHERE text <> '' AND id IN (
+pub(crate) const BLANK_STRADDLING: &str = "UPDATE outputs SET text = '', line_dt = NULL WHERE text <> '' AND id IN (
     SELECT l.id FROM (
       SELECT o.id, o.t, o.command_id, o.kind,
         row_number() OVER (PARTITION BY o.command_id, o.kind ORDER BY o.t DESC, o.id DESC) AS rn
@@ -335,7 +335,7 @@ pub(crate) const BLANK_STRADDLING: &str = "UPDATE outputs SET text = '' WHERE te
 
 /// Blanks the chunks of session `?1` that start inside [`?2`, `?3`].
 pub(crate) const BLANK_INSIDE: &str =
-    "UPDATE outputs SET text = '' WHERE session_id = ?1 AND t >= ?2 AND t <= ?3 AND text <> ''";
+    "UPDATE outputs SET text = '', line_dt = NULL WHERE session_id = ?1 AND t >= ?2 AND t <= ?3 AND text <> ''";
 
 #[cfg(test)]
 mod tests {

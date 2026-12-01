@@ -483,6 +483,7 @@ mod tests {
                     approx: false,
                     confidence: None,
                     tags: Vec::new(),
+                    line: None,
                 })
                 .collect();
             let next = (end < self.total || self.partial).then(|| Cursor {

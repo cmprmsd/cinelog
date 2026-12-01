@@ -372,10 +372,8 @@ impl LegacyPipeline {
     fn take_chunks(&mut self, extra: Vec<Chunk>) {
         let chunks = self.tr.take_chunks().into_iter().chain(extra);
         let walls = &self.st.walls;
-        self.chunks.extend(chunks.filter_map(|mut c| {
-            c.text = banner::strip_banner_lines(&c.text, |w| walls.contains(&w))?;
-            Some(c)
-        }));
+        self.chunks
+            .extend(chunks.filter_map(|c| banner::strip_banner_chunk(c, |w| walls.contains(&w))));
     }
 
     fn command(&self, idx: usize, typed: String, trunc: bool, confidence: Option<f64>) -> Command {

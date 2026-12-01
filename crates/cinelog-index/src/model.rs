@@ -432,6 +432,18 @@ pub struct Chunk {
     /// Ordinal of the first line in its owner's transcript (alt: snapshot line ordinal).
     pub line0: u64,
     pub text: String,
+    /// The time of each line of `text` (split at `\n`): its last print, when its final text
+    /// was on screen (a redrawn progress line completes long after `t`). Empty when unknown
+    /// (rows indexed before cinelog 1.2.1); readers then use `t`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_t: Vec<f64>,
+}
+
+impl Chunk {
+    /// Seek position of line `i` of `text`: its line time, else the chunk's `t`.
+    pub fn line_time(&self, i: usize) -> f64 {
+        self.line_t.get(i).copied().unwrap_or(self.t)
+    }
 }
 
 /// Who receives the rows a [`crate::api::Transcript`] renders.
@@ -1044,8 +1056,14 @@ pub struct SearchQuery {
     pub target: SearchTarget,
     pub case_sensitive: bool,
     pub filters: SearchFilters,
+    /// Rows (commands and output chunks) per page. With `per_line` a page holds a hit per
+    /// matching line of these rows, so it can have more hits.
     pub limit: usize,
     pub cursor: Option<Cursor>,
+    /// Output hits: one per matching line, each with its own seek position and snippet,
+    /// instead of one per chunk (find in a recording).
+    #[serde(default)]
+    pub per_line: bool,
 }
 
 impl SearchQuery {
@@ -1057,6 +1075,7 @@ impl SearchQuery {
             filters: SearchFilters::default(),
             limit: 200,
             cursor: None,
+            per_line: false,
         }
     }
 
@@ -1082,8 +1101,10 @@ pub struct SearchHit {
     pub session_uuid: String,
     /// The command (for output hits: the owning command; `None` for gap output).
     pub cmd_seq: Option<Seq>,
+    /// Sort key and page cursor: the command's or the chunk's `ts`.
     pub ts: f64,
-    /// Seek position: the command start, or the chunk's `t` for output hits.
+    /// Seek position: the command start, or when the matched line was on screen in full (its
+    /// last print; rows indexed before line times: the chunk's `t`).
     pub t: f64,
     pub user: String,
     pub host: String,
@@ -1099,6 +1120,29 @@ pub struct SearchHit {
     /// distinct; empty for gap output and commands without any.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Output hits: the matched line of the chunk (0-based), whose match the snippet shows.
+    #[serde(default)]
+    pub line: Option<u32>,
+}
+
+/// At most about this many hits per page with [`SearchQuery::per_line`]: the page ends after
+/// the chunk that reaches it (one chunk holds at most [`CHUNK_LINES`] lines), the cursor
+/// continues there.
+pub const LINE_HITS_PER_PAGE: usize = 2000;
+
+/// How many of the sorted `hits` make up their first `rows` rows: a page never ends inside
+/// a chunk's line hits ([`SearchQuery::per_line`]), since the cursor resumes after a row.
+pub(crate) fn rows_end(hits: &[SearchHit], rows: usize) -> usize {
+    let mut seen = 0;
+    for (i, h) in hits.iter().enumerate() {
+        if i == 0 || (hits[i - 1].kind, hits[i - 1].id) != (h.kind, h.id) {
+            if seen == rows {
+                return i;
+            }
+            seen += 1;
+        }
+    }
+    hits.len()
 }
 
 impl SearchHit {

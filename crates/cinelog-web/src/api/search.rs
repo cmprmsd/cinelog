@@ -69,6 +69,7 @@ pub(crate) fn query(p: &SearchParams) -> Result<SearchQuery> {
         },
         limit: limit(p.limit, DEFAULT_LIMIT, MAX_LIMIT)?,
         cursor,
+        per_line: p.lines.unwrap_or(false),
     })
 }
 
@@ -106,7 +107,10 @@ fn hit(h: &im::SearchHit, q: &SearchQuery, ctx: db::HitContext) -> SearchHit {
             mark(h.typed.as_deref().unwrap_or_default(), &q.term, q.case_sensitive),
         ),
         im::HitKind::Output => (
-            format!("o:{}", h.id),
+            match h.line {
+                Some(line) if q.per_line => format!("o:{}:{line}", h.id),
+                _ => format!("o:{}", h.id),
+            },
             split_snippet(h.snippet.as_deref().unwrap_or_default()),
         ),
     };

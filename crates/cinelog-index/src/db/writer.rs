@@ -447,10 +447,25 @@ fn insert_chunk(
     } else {
         redact.apply(&ch.text)
     };
+    let line_dt = if blank {
+        None
+    } else {
+        super::lines::encode(ch.t, &ch.line_t, &text)
+    };
     tx.prepare_cached(
-        "INSERT INTO outputs(session_id, command_id, t, ts, line0, kind, text) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO outputs(session_id, command_id, t, ts, line0, kind, text, line_dt)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
-    .execute(params![sid, cmd, ch.t, ch.ts, U64(ch.line0), ch.kind.as_str(), text])?;
+    .execute(params![
+        sid,
+        cmd,
+        ch.t,
+        ch.ts,
+        U64(ch.line0),
+        ch.kind.as_str(),
+        text,
+        line_dt
+    ])?;
     Ok(())
 }
 

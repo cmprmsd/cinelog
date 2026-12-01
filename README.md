@@ -233,7 +233,8 @@ The screenshots show a synthetic demo data set. `pnpm -C web docs:shots` regener
 |---|---|
 | `/` | Search |
 | `j` / `k`, `Enter`, `o` | Move through results, open one, open it in a new tab |
-| `n` / `N` | Next or previous hit in the open session |
+| `f` | Find in the open recording: every command line and output line with the text, each a jump to when that line was on screen in full (Enter / Shift+Enter, `n` / `N` step) |
+| `n` / `N` | Next or previous hit (or find match) in the open session |
 | `[` / `]` | Previous or next command |
 | `Space`, `,` / `.` | Play or pause; step back or forward 5 s |
 | `w` | Fit the whole terminal into the window, or fill the width and scroll |

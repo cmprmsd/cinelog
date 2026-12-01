@@ -275,6 +275,7 @@ mod tests {
             ts: t,
             line0: 0,
             text: format!("t{t}"),
+            line_t: Vec::new(),
         }
     }
 

@@ -532,7 +532,8 @@ pub struct SearchHit {
     pub session: String,
     /// The matched command, or the command owning the matched output; `null` for gap output.
     pub cmd_seq: Option<u64>,
-    /// Seek position: the command start, or the output chunk's first write.
+    /// Seek position: the command start, or when the matched output line was on screen in
+    /// full (output indexed before cinelog 1.2.1: its chunk's first line).
     pub t: Seconds,
     pub ts: Seconds,
     pub user: String,
@@ -1357,7 +1358,11 @@ pub struct SearchParams {
     /// Comma-separated tag names (at most 16): only hits that one non-deleted annotation
     /// carrying all of them is attached to (docs/API.md §5.4).
     pub tag: Option<String>,
-    /// 1…500, default 50.
+    /// Output hits: one per matching line, each seeking to that line (`id`
+    /// `o:<chunk>:<line>`), instead of one per chunk (find in a recording).
+    pub lines: Option<bool>,
+    /// 1…500, default 50: commands and output chunks per page. With `lines` a page holds
+    /// every matching line of its chunks, so it can have more hits.
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }

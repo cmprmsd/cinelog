@@ -303,7 +303,10 @@ fn hit(h: wire::SearchHit) -> SearchHit {
         wire::HitKind::Command => HitKind::Command,
         wire::HitKind::Output => HitKind::Output,
     };
-    let id = h.id.split_once(':').and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
+    // `c:<id>`, `o:<id>`, or `o:<id>:<line>` for a hit per line.
+    let mut key = h.id.split(':').skip(1);
+    let id = key.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let line = key.next().and_then(|n| n.parse().ok());
     // Output hits carry the snippet; the sentinels go back in for the local renderer.
     let snippet = (kind == HitKind::Output).then(|| {
         let mut s = String::new();
@@ -340,6 +343,7 @@ fn hit(h: wire::SearchHit) -> SearchHit {
         approx: h.approx,
         confidence: h.confidence,
         tags: h.tags,
+        line,
     }
 }
 

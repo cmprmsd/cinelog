@@ -51,6 +51,9 @@ pub(crate) struct XChunk {
     at: XStamp,
     line0: u64,
     text: String,
+    /// Absent from checkpoints written before line times.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    line_t: Vec<F64>,
 }
 
 impl From<Chunk> for XChunk {
@@ -61,6 +64,7 @@ impl From<Chunk> for XChunk {
             at: Stamp { t: c.t, ts: c.ts }.into(),
             line0: c.line0,
             text: c.text,
+            line_t: c.line_t.into_iter().map(F64::new).collect(),
         }
     }
 }
@@ -75,6 +79,7 @@ impl From<XChunk> for Chunk {
             ts: at.ts,
             line0: x.line0,
             text: x.text,
+            line_t: x.line_t.into_iter().map(F64::get).collect(),
         }
     }
 }
@@ -229,10 +234,18 @@ mod tests {
             t: 1.000_000_000_000_000_2,
             ts: 1_731_070_001.000_001,
             line0: 7,
-            text: "x".into(),
+            text: "x\ny".into(),
+            line_t: vec![1.000_000_000_000_000_2, 0.1 + 0.2],
         };
         let x: XChunk = serde_json::from_str(&serde_json::to_string(&XChunk::from(c.clone())).unwrap()).unwrap();
         assert_eq!(Chunk::from(x), c);
+        // A checkpoint written before line times still reads.
+        let old = r#"{"kind":"primary","seq":null,"at":[0,0],"line0":0,"text":"a"}"#;
+        assert!(
+            Chunk::from(serde_json::from_str::<XChunk>(old).unwrap())
+                .line_t
+                .is_empty()
+        );
         let s = Segment {
             seq: 2,
             part: 1,

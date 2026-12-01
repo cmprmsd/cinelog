@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use cinelog_cast::sane_size;
 
-use super::chunker::{Chunker, wanted};
+use super::chunker::{Chunker, fit_lines, wanted};
 use super::exact::{F64, XStamp};
 use crate::api::Transcript;
 use crate::error::{IndexError, Result};
@@ -140,6 +140,10 @@ struct Row {
     /// First-write time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     t: Option<XStamp>,
+    /// Last print into the row while pending: when its final text was on screen (a progress
+    /// line redrawn with `\r` finishes long after its first write). Scrolling is no print.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<XStamp>,
     /// Hash of the text the row had when it was emitted; `None` while it is pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     done: Option<u64>,
@@ -158,6 +162,8 @@ struct LineState {
     prefix: usize,
     /// First-write time of the pending part.
     t: Option<XStamp>,
+    /// Last print into the pending part.
+    last: Option<XStamp>,
 }
 
 /// What an operation did to the rows it dirtied.
@@ -181,6 +187,9 @@ fn write_kind(op: &Operation<'_>) -> Write {
 struct Pending {
     at: XStamp,
     text: String,
+    /// The latest last print of its rows (absent from older checkpoints: `at`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<XStamp>,
 }
 
 /// Everything besides the avt terminal; serialized into [`TranscriptState::state`].
@@ -327,13 +336,18 @@ impl State {
         self.now.into()
     }
 
-    /// One row of the current span reaches the transcript.
-    fn push_row(&mut self, opts: &RenderOptions, line: &Line, at: Stamp) {
+    /// One row of the current span reaches the transcript: first written at `at`, last
+    /// printed into at `last`.
+    fn push_row(&mut self, opts: &RenderOptions, line: &Line, at: Stamp, last: Stamp) {
         let p = self.pending.get_or_insert_with(|| Pending {
             at: at.into(),
             text: String::new(),
+            last: None,
         });
         p.text.extend(line.chars());
+        if p.last.is_none_or(|l| Stamp::from(l).t < last.t) {
+            p.last = Some(last.into());
+        }
         // A pathological unwrapped stream (minified JS, base64) is cut into chunk-sized lines.
         if !line.is_wrapped() || p.text.len() >= opts.chunk_bytes {
             self.end_pending(opts);
@@ -342,7 +356,9 @@ impl State {
 
     fn end_pending(&mut self, opts: &RenderOptions) {
         if let Some(p) = self.pending.take() {
-            self.chunker.line(opts, self.owner, p.text.trim_end(), p.at.into());
+            let done = Stamp::from(p.last.unwrap_or(p.at)).t;
+            self.chunker
+                .line(opts, self.owner, p.text.trim_end(), p.at.into(), done);
         }
     }
 
@@ -363,6 +379,12 @@ impl State {
         self.row(abs).t.map_or_else(|| self.now(), Stamp::from)
     }
 
+    /// When row `abs` was last printed into (else its first write, else now).
+    fn row_last(&self, abs: u64) -> Stamp {
+        let r = self.row(abs);
+        r.last.or(r.t).map_or_else(|| self.now(), Stamp::from)
+    }
+
     /// Emits row `base + idx` for the current span unless it is done already.
     fn emit(&mut self, opts: &RenderOptions, idx: usize, line: &Line) {
         let now = self.now();
@@ -373,7 +395,8 @@ impl State {
         }
         r.done = Some(row_hash(line));
         let at = r.t.map_or(now, Stamp::from);
-        self.push_row(opts, line, at);
+        let last = r.last.map_or(at, Stamp::from);
+        self.push_row(opts, line, at, last);
     }
 
     /// Emits the pending visible primary rows above absolute row `cut`.
@@ -395,7 +418,8 @@ impl State {
             self.end_pending(opts);
         } else {
             let at = r.t.map_or_else(|| self.now(), Stamp::from);
-            self.push_row(opts, line, at);
+            let last = r.last.map_or(at, Stamp::from);
+            self.push_row(opts, line, at, last);
         }
     }
 
@@ -427,6 +451,7 @@ impl State {
                 done: true,
                 prefix: 0,
                 t: None,
+                last: None,
             });
             match r.done {
                 Some(_) if s.done => s.prefix += cols,
@@ -434,6 +459,11 @@ impl State {
                 None => {
                     s.done = false;
                     s.t = s.t.or(r.t);
+                    if r.last
+                        .is_some_and(|l| s.last.is_none_or(|m| Stamp::from(m).t < Stamp::from(l).t))
+                    {
+                        s.last = r.last;
+                    }
                 }
             }
             if !line.is_wrapped() {
@@ -455,9 +485,14 @@ impl State {
                 // fragment is better than a lost one.
                 Some(s) if s.done || (k + 1) * cols <= s.prefix => Row {
                     t: None,
+                    last: None,
                     done: Some(row_hash(line)),
                 },
-                Some(s) => Row { t: s.t, done: None },
+                Some(s) => Row {
+                    t: s.t,
+                    last: s.last,
+                    done: None,
+                },
                 None => Row::default(),
             });
             if line.is_wrapped() {
@@ -542,13 +577,20 @@ impl State {
                             _ if i > cursor => {}
                             (Write::Print, Some(h)) => {
                                 if !is_blank(line) && h != row_hash(line) {
-                                    *row = Row { t: now, done: None };
+                                    *row = Row {
+                                        t: now,
+                                        last: now,
+                                        done: None,
+                                    };
                                 }
                             }
                             (_, Some(_)) => {}
                             (_, None) => {
                                 if row.t.is_none() && !is_blank(line) {
                                     row.t = now;
+                                }
+                                if kind == Write::Print && !is_blank(line) {
+                                    row.last = now;
                                 }
                             }
                         }
@@ -713,9 +755,13 @@ impl Transcript for AvtTranscript {
             return Vec::new();
         }
         let open = self.st.chunker.open_of(owner);
-        let mut at = open.map(|(_, at, _)| at);
-        let mut text = open.map(|(_, _, t)| t.to_owned()).unwrap_or_default();
-        let mut add = |line: &str, when: Stamp| {
+        let mut at = open.as_ref().map(|(_, at, _, _)| *at);
+        let mut text = open.as_ref().map(|(_, _, t, _)| (*t).to_owned()).unwrap_or_default();
+        // Without the open chunk's times (resumed from an old checkpoint) there are none.
+        let mut line_t = open.as_ref().map_or_else(Vec::new, |(_, _, _, l)| l.clone());
+        let timed = open.as_ref().is_none_or(|(_, _, _, l)| !l.is_empty());
+        // `when`: first write (the chunk's start); `done`: the line's time (last print).
+        let mut add = |line: &str, when: Stamp, done: f64| {
             if text.is_empty() && line.is_empty() {
                 return;
             }
@@ -724,6 +770,7 @@ impl Transcript for AvtTranscript {
                 text.push('\n');
             }
             text.push_str(line);
+            line_t.push(done);
         };
         let end = match self.term.active_screen_kind() {
             ScreenKind::Primary => self.primary_end().max(self.st.base + self.term.cursor().row as u64 + 1),
@@ -731,22 +778,27 @@ impl Transcript for AvtTranscript {
         };
         let take = usize::try_from(end - self.st.base).unwrap_or(usize::MAX);
         // Pending rows joined into logical lines; done rows end a line.
-        let mut cur = self.st.pending.as_ref().map(|p| (Stamp::from(p.at), p.text.clone()));
+        // (first write, last print, text)
+        let mut cur = self.st.pending.as_ref().map(|p| {
+            let at = Stamp::from(p.at);
+            (at, p.last.map_or(at.t, |l| Stamp::from(l).t), p.text.clone())
+        });
         let mut lines = Vec::new();
         for (abs, line) in (self.st.base..).zip(self.term.primary_screen().visible_lines().take(take)) {
             if self.st.row(abs).done.is_some() {
                 lines.extend(cur.take());
                 continue;
             }
-            let c = cur.get_or_insert_with(|| (self.st.row_time(abs), String::new()));
-            c.1.extend(line.chars());
+            let c = cur.get_or_insert_with(|| (self.st.row_time(abs), 0.0, String::new()));
+            c.1 = c.1.max(self.st.row_last(abs).t);
+            c.2.extend(line.chars());
             if !line.is_wrapped() {
                 lines.extend(cur.take());
             }
         }
         lines.extend(cur);
-        for (when, line) in lines {
-            add(line.trim_end(), when);
+        for (when, done, line) in lines {
+            add(line.trim_end(), when, done);
         }
         if self.is_alt_screen() {
             for (i, line) in logical_lines(self.term.screen().visible_lines(), String::new()) {
@@ -759,7 +811,7 @@ impl Transcript for AvtTranscript {
                         .copied()
                         .flatten()
                         .map_or(self.st.now(), Stamp::from);
-                    add(&line, when);
+                    add(&line, when, when.t);
                 }
             }
         }
@@ -767,13 +819,15 @@ impl Transcript for AvtTranscript {
         let Some(at) = at.filter(|_| !text.is_empty()) else {
             return Vec::new();
         };
+        let line_t = if timed { fit_lines(line_t, &text) } else { Vec::new() };
         vec![Chunk {
             kind: ChunkKind::Provisional,
             cmd_seq: owner.cmd_seq(),
             t: at.t,
             ts: at.ts,
-            line0: open.map_or_else(|| self.st.chunker.next_line(owner), |(l, _, _)| l),
+            line0: open.map_or_else(|| self.st.chunker.next_line(owner), |(l, _, _, _)| l),
             text,
+            line_t,
         }]
     }
 

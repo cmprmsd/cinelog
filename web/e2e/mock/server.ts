@@ -252,15 +252,21 @@ export async function startMock(opts: { port?: number; dist?: string } = {}): Pr
         const out = c.output.join('\n');
         const tOut = c.t_start + OUTPUT_DELAY;
         if (mode !== 'cmd' && q && match(out) && tagOk(s.uuid, c.seq, tOut, tOut)) {
-          hits.push({
+          const outHit = (id: string, text: string): SearchHit => ({
             ...common,
-            id: `o:${s.uuid}:${c.seq}`,
+            id,
             kind: 'output',
-            t: c.t_start + OUTPUT_DELAY,
+            t: tOut,
             ts: ts + OUTPUT_DELAY,
-            snippet: markMatches(out, q, cs),
+            snippet: markMatches(text, q, cs),
             chunk_kind: 'primary',
           });
+          // `lines=true`: a hit per matching line (the fixture writes all lines at once).
+          if (sp.get('lines') === 'true') {
+            c.output.forEach((line, i) => {
+              if (match(line)) hits.push(outHit(`o:${s.uuid}:${c.seq}:${i}`, line));
+            });
+          } else hits.push(outHit(`o:${s.uuid}:${c.seq}`, out));
         }
       }
     }

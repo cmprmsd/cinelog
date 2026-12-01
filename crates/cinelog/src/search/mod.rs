@@ -403,6 +403,7 @@ pub(crate) mod testutil {
             ts: T0 + t,
             line0: 0,
             text: text.into(),
+            line_t: Vec::new(),
         }
     }
 

@@ -135,6 +135,45 @@ test.describe('player', () => {
     await expect(page.locator('.ap-term')).not.toContainText('ls /srv');
   });
 
+  test('find in the recording lists every match and jumps to it', async ({ page }) => {
+    await page.goto(`/s/${FIX.needle}`);
+    await waitForPlayer(page);
+    await page.locator('body').click({ position: { x: 1, y: 1 } });
+    await page.keyboard.press('f');
+    const input = page.getByTestId('find-input');
+    await expect(input).toBeFocused();
+    await input.fill('haystack');
+    const matches = page.getByTestId('find-matches').getByRole('button');
+    const listing = matches.filter({ hasText: 'evil.html haystack.txt' });
+    // The grep command line, its output and the listing of `ls /srv`, oldest first.
+    await expect(listing).toHaveCount(1);
+    await expect(matches.filter({ hasText: '3:a needle in the haystack' })).toHaveCount(1);
+    await expect(matches.first()).toContainText('grep -n needle haystack.txt');
+    // The rail marks them (matches a split second apart share one mark).
+    const marks = await page.locator('[data-testid="rail"] .hit').count();
+    expect(marks).toBeGreaterThan(1);
+    expect(marks).toBeLessThanOrEqual(await matches.count());
+    await expect(page.getByTestId('find-count')).toHaveText(new RegExp(`^${await matches.count()} matches$`));
+
+    await listing.click();
+    await expect(page.getByTestId('current-command')).toContainText('ls /srv');
+    expect(Math.abs((await settledPlayerTime(page)) - 12.4)).toBeLessThan(0.1);
+    await expect(page.locator('.ap-term')).toContainText('haystack.txt');
+    await expect(listing).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('find-count')).toHaveText(/^\d+ of \d+$/);
+
+    // Shift+Enter steps back to the grep output, Enter forward again.
+    await input.press('Shift+Enter');
+    await expect(page.getByTestId('current-command')).toContainText('grep -n needle');
+    await expect(matches.filter({ hasText: '3:a needle in the haystack' })).toHaveAttribute('aria-current', 'true');
+    await input.press('Enter');
+    await expect(page.getByTestId('current-command')).toContainText('ls /srv');
+
+    await input.fill('no-such-text-anywhere');
+    await expect(page.getByTestId('find-count')).toHaveText('no matches');
+    await expect(page.locator('[data-testid="rail"] .hit')).toHaveCount(0);
+  });
+
   test('a recording still being prepared shows progress, then plays', async ({ page }) => {
     let polls = 0;
     await page.route(`**/api/sessions/${FIX.needle}/play`, async (route) => {

@@ -7,7 +7,8 @@
   import ExportMenu from '../export/ExportMenu.svelte';
   import type { FitMode } from '../fit';
   import { toSearchParams, type SearchState } from '../filters';
-  import { fmtDuration, fmtTs, keyLabel, oneLine, tzLabel } from '../format';
+  import { collectMatches, findParams, matchAt, railMarks, stepMatch, type Found } from '../find';
+  import { fmtClock, fmtDuration, fmtTs, keyLabel, oneLine, tzLabel } from '../format';
   import { useKeys } from '../keymap';
   import { markerBands } from '../markers';
   import { collectHitTimes } from '../results';
@@ -19,6 +20,7 @@
   import FitToggle from './FitToggle.svelte';
   import Player from './Player.svelte';
   import Rail from './Rail.svelte';
+  import Snippet from './Snippet.svelte';
   import { whereLabel } from '../tmux';
 
   interface Props {
@@ -56,12 +58,30 @@
   let fitEffective = $state<FitMode>('screen');
   let reload = $state(0);
 
+  /** Find in this recording: its own query, independent of the search that opened it. */
+  const FIND_DEBOUNCE_MS = 250;
+  /** Matches listed below the player; `n`/`N` and the rail reach all of them. */
+  const FIND_LIST_MAX = 300;
+  let findText = $state('');
+  let found = $state.raw<Found>({ hits: [], truncated: false });
+  let findBusy = $state(false);
+  let findError = $state<string | null>(null);
+  /** The match last jumped to, while the player stays near it. */
+  let findSel = $state<number | null>(null);
+  let findList = $state(true);
+  let findInput: HTMLInputElement | undefined = $state();
+  const findQuery = $derived(findText.trim());
+  const findTimes = $derived(found.hits.map((h) => h.t));
+  const findAt = $derived(matchAt(findTimes, findSel, currentTime));
+
   const s = $derived(detail?.session ?? null);
   const total = $derived(duration ?? s?.duration ?? commands.at(-1)?.t_end ?? 0);
   const current = $derived(chapterAt(commands, currentTime));
   const currentCmd = $derived(current >= 0 ? commands[current] : undefined);
   const focusSeq = $derived(target.cmd ?? null);
   const marks = $derived(markerBands(detail?.markers ?? [], detail?.masked ?? [], total, s?.scope ?? null));
+  // While finding, the rail and `n`/`N` follow the matches instead of the search's hits.
+  const railHits = $derived(railMarks(findQuery ? findTimes : hitTimes, total));
 
   $effect(() => {
     const id = uuid;
@@ -158,9 +178,67 @@
     };
   });
 
+  $effect(() => {
+    const q = findQuery;
+    const id = uuid;
+    void reload;
+    findSel = null;
+    findError = null;
+    if (!q) {
+      found = { hits: [], truncated: false };
+      findBusy = false;
+      return;
+    }
+    findBusy = true;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => {
+      collectMatches((cursor) => api.search(findParams(id, q, cursor), ctl.signal)).then(
+        (r) => {
+          found = r;
+          findBusy = false;
+        },
+        (e) => {
+          if (isAbort(e)) return;
+          found = { hits: [], truncated: false };
+          findBusy = false;
+          findError = errorText(e);
+        },
+      );
+    }, FIND_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctl.abort();
+    };
+  });
+
   function seekTo(t: number): void {
     nonce += 1;
     seek = { t, nonce };
+  }
+
+  function jumpToMatch(i: number): void {
+    const h = found.hits[i];
+    if (!h) return;
+    findSel = i;
+    seekTo(h.t);
+  }
+
+  function stepFind(dir: 1 | -1): void {
+    // The matches of the previous text are still listed until the new ones arrive.
+    if (findBusy) return;
+    const step = stepMatch(findTimes, findSel, currentTime, dir);
+    if (!step) {
+      if (!findBusy) flash('No matches in this recording.');
+      return;
+    }
+    jumpToMatch(step.i);
+    if (step.wrapped) flash(dir === 1 ? 'Back at the first match.' : 'Back at the last match.');
+  }
+
+  function findKey(e: KeyboardEvent): void {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    stepFind(e.shiftKey ? -1 : 1);
   }
 
   function flash(text: string): void {
@@ -181,14 +259,21 @@
         if (c) seekTo(c.t_start);
       },
       'next-hit': () => {
+        if (findQuery) return stepFind(1);
         const t = stepHit(hitTimes, currentTime, 1);
         if (t !== undefined) seekTo(t);
         else if (hitTimes.length) flash('No further hits in this session.');
       },
       'prev-hit': () => {
+        if (findQuery) return stepFind(-1);
         const t = stepHit(hitTimes, currentTime, -1);
         if (t !== undefined) seekTo(t);
         else if (hitTimes.length) flash('No earlier hits in this session.');
+      },
+      find: () => {
+        if (!findInput) return false;
+        findInput.focus();
+        findInput.select();
       },
       'toggle-play': () => player?.toggle(),
       'back-5': () => player?.step(-5),
@@ -329,13 +414,67 @@
         {commands}
         bands={marks.bands}
         nested={marks.nested}
-        hits={hitTimes}
+        hits={railHits}
         {currentTime}
         onseek={seekTo}
         bind:selection
         annotations={annotationSpans}
       />
       <CommandStrip {commands} {current} {focusSeq} onseek={seekTo} />
+
+      <div class="find" data-testid="session-find">
+        <div class="findbar" role="search">
+          <input
+            bind:this={findInput}
+            bind:value={findText}
+            type="search"
+            placeholder="Find in this recording"
+            aria-label="Find in this recording"
+            title="Commands and output of this recording (f); Enter / Shift+Enter: next / previous"
+            spellcheck="false"
+            autocomplete="off"
+            onkeydown={findKey}
+            data-testid="find-input"
+          />
+          {#if findQuery}
+            <span
+              class="muted count"
+              aria-live="polite"
+              title={found.truncated ? 'Terms under 3 characters scan for half a second, and at most 10 000 chunks are read: type more to narrow it down' : undefined}
+              data-testid="find-count"
+            >
+              {#if findError}{findError}{:else if findBusy}searching…{:else if found.hits.length}{findAt >= 0
+                  ? `${findAt + 1} of ${found.hits.length}`
+                  : `${found.hits.length} match${found.hits.length === 1 ? '' : 'es'}`}{found.truncated ? ' (incomplete)' : ''}{:else if found.truncated}no matches yet (incomplete){:else}no
+                matches{/if}
+            </span>
+            <button type="button" onclick={() => stepFind(-1)} disabled={!found.hits.length} aria-label="Previous match" title="Previous match (Shift+Enter, N)"
+              >↑</button
+            >
+            <button type="button" onclick={() => stepFind(1)} disabled={!found.hits.length} aria-label="Next match" title="Next match (Enter, n)"
+              >↓</button
+            >
+            <button type="button" aria-pressed={findList} onclick={() => (findList = !findList)} disabled={!found.hits.length}>List</button>
+          {/if}
+        </div>
+        {#if findQuery && findList && found.hits.length}
+          <ol class="matches" aria-label="Matches in this recording" data-testid="find-matches">
+            {#each found.hits.slice(0, FIND_LIST_MAX) as h, i (h.id)}
+              <li>
+                <button type="button" class:current={i === findAt} aria-current={i === findAt ? 'true' : undefined} onclick={() => jumpToMatch(i)}>
+                  <span class="at mono">{fmtClock(h.t)}</span>
+                  <span class="what">{h.kind === 'command' ? '$' : ''}</span>
+                  <Snippet parts={h.snippet} />
+                  {#if h.kind === 'output' && h.typed}<span class="muted owner" title={h.typed}>{oneLine(h.typed)}</span>{/if}
+                </button>
+              </li>
+            {/each}
+            {#if found.hits.length > FIND_LIST_MAX}
+              <li class="muted more">{found.hits.length - FIND_LIST_MAX} more: step with <kbd>n</kbd>/<kbd>N</kbd></li>
+            {/if}
+          </ol>
+        {/if}
+      </div>
 
       <div class="foot" data-testid="session-foot">
         {#if currentCmd}
@@ -346,7 +485,7 @@
             {#if currentCmd.approx}<span class="badge approx">approx</span>{/if}
           </div>
         {/if}
-        {#if hitTimes.length}
+        {#if hitTimes.length && !findQuery}
           <span class="muted" data-testid="hit-count"
             >{hitTimes.length} hit{hitTimes.length === 1 ? '' : 's'} here{hitsTruncated ? ' (more hits than shown)' : ''} ·
             <kbd>n</kbd>/<kbd>N</kbd></span
@@ -387,8 +526,8 @@
   .stage {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    /* header, player, rail, command strip, current command */
-    grid-template-rows: auto minmax(var(--player-min), 1fr) auto auto auto;
+    /* header, player, rail, command strip, find, current command */
+    grid-template-rows: auto minmax(var(--player-min), 1fr) auto auto auto auto;
     gap: 0.5rem;
     /* The height of the scrolling pane around the view (its container), or of the window
        where there is none. When the rest needs more (a phone), the stage grows and the pane
@@ -459,5 +598,74 @@
   .notice {
     margin: 0;
     color: var(--fg-muted);
+  }
+  .find {
+    display: grid;
+    gap: 0.3rem;
+    min-width: 0;
+    font-size: 0.9em;
+  }
+  .findbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 0.5rem;
+    align-items: center;
+  }
+  .findbar input {
+    flex: 0 1 22rem;
+    min-width: 10rem;
+  }
+  .matches {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    /* A few rows; the player keeps the rest of the height. */
+    max-height: 9.5rem;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+  }
+  .matches button {
+    display: flex;
+    gap: 0.6rem;
+    align-items: baseline;
+    width: 100%;
+    min-width: 0;
+    padding: 0.15rem 0.5rem;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    text-align: left;
+    overflow: hidden;
+  }
+  .matches button:hover,
+  .matches button.current {
+    background: var(--bg-sunk);
+  }
+  .matches button.current {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+  .at {
+    flex: none;
+    min-width: 3.5em;
+    text-align: right;
+    color: var(--fg-muted);
+  }
+  .what {
+    flex: none;
+    width: 0.8em;
+    color: var(--fg-muted);
+  }
+  .owner {
+    margin-left: auto;
+    padding-left: 1rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 40%;
+    flex: 0 1 auto;
+  }
+  .more {
+    padding: 0.15rem 0.5rem;
   }
 </style>

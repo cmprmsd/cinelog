@@ -111,6 +111,35 @@ fn scrolled_rows_keep_their_first_write_time_and_split_by_lines() {
 }
 
 #[test]
+fn every_line_keeps_the_time_its_text_was_complete() {
+    let mut t = tr(30, 4);
+    t.boundary(at(0.0), C1);
+    t.output(at(1.0), "Reading lists\r\n");
+    t.output(at(2.5), "Successfully added a\r\n\r\n");
+    t.output(at(4.0), "partial ");
+    t.output(at(9.0), "line\r\n");
+    // A progress line redrawn in place is complete at its last print, not its first.
+    t.output(at(10.0), "Downloading 3%");
+    t.output(at(14.0), "\rDownloading 100% done\r\n");
+    // Scrolling the rows up is no print into them.
+    t.output(at(20.0), "x\r\ny\r\nz\r\n");
+    // A blank row is never written, so its time says nothing (and nothing matches it).
+    let written = |c: &Chunk| [0, 1, 3, 4, 5].map(|i| c.line_t[i]);
+    let p = t.provisional();
+    assert_eq!(p[0].line_t.len(), 8, "{p:?}");
+    assert_eq!(written(&p[0]), [1.0, 2.5, 9.0, 14.0, 20.0]);
+    t.boundary(at(30.0), Owner::Gap);
+    let c = t.take_chunks();
+    assert_eq!(
+        c[0].text,
+        "Reading lists\nSuccessfully added a\n\npartial line\nDownloading 100% done\nx\ny\nz"
+    );
+    assert_eq!(c[0].t, 1.0, "a chunk still starts at its first line's first write");
+    assert_eq!(written(&c[0]), [1.0, 2.5, 9.0, 14.0, 20.0]);
+    assert_eq!((c[0].line_time(4), c[0].line_time(99)), (14.0, 1.0));
+}
+
+#[test]
 fn soft_wraps_are_joined_across_eviction() {
     let mut t = tr(5, 2);
     t.boundary(at(0.0), C1);
