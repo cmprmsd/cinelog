@@ -349,6 +349,7 @@ cargo build --release --locked                                # target/release/c
 
 | Document | |
 |---|---|
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each release, and what an upgrade needs |
 | [docs/MIGRATING.md](docs/MIGRATING.md) | From the old plugin, or from 0.10–0.13, to 1.0; rollback |
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model, what is recorded, who can read it, the web server's defences, residual risks |
 | [docs/STABILITY.md](docs/STABILITY.md) | What stays stable across 1.x, and the version-skew policy |

@@ -189,6 +189,19 @@ jobs:
           else
             flags=(--verify-tag --generate-notes --title "cinelog $VERSION")
             [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+            # The notes are this version's section of CHANGELOG.md at the tag (its ### headings
+            # one level up), above the generated list of commits.
+            if gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/CHANGELOG.md?ref=$TAG" \
+                > changelog.md 2> api.err; then
+              awk -v v="$VERSION" '/^## /{on = ($2 == v); next} on {sub(/^### /, "## "); print}' changelog.md > notes.md
+              if grep -q '[^[:space:]]' notes.md; then
+                flags+=(--notes-file notes.md)
+              else
+                echo "::warning::CHANGELOG.md has no section for $VERSION"
+              fi
+            else
+              echo "::warning::no CHANGELOG.md at $TAG"
+            fi
             gh release create "$TAG" "${assets[@]}" "${flags[@]}"
           fi
 
