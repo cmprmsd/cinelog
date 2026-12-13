@@ -46,7 +46,7 @@ typeset -g ZIMFW=$TMP/zimfw.zsh
 if [[ -n $CINELOG_ZIMFW ]]; then
   cp -- $CINELOG_ZIMFW $ZIMFW || exit 2
 elif ! { (( $+commands[curl] )) &&
-         curl -fsSL --connect-timeout 15 --max-time 60 -o $ZIMFW \
+         curl -fsSL --connect-timeout 15 --max-time 60 --retry 4 --retry-delay 5 --retry-all-errors -o $ZIMFW \
            https://github.com/zimfw/zimfw/releases/download/v$ZIMFW_VERSION/zimfw.zsh; }; then
   if [[ $CINELOG_ZIM_TEST_STRICT == 1 ]]; then print -u2 "zim_test: cannot get zimfw.zsh"; exit 2; fi
   print -r -- "zim tests: skipped (no zimfw.zsh; set CINELOG_ZIMFW)"
