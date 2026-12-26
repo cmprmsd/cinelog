@@ -328,7 +328,7 @@ fn totals(rows: &[LegacyImportRow]) -> Totals {
             conf_n += r.aligned;
         }
     }
-    t.mean_conf = (conf_n > 0).then(|| conf_sum / conf_n as f64);
+    t.mean_conf = (conf_n > 0).then_some(conf_sum / conf_n as f64);
     t
 }
 
