@@ -19,7 +19,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   ZIG_VERSION: 0.15.2 # 0.16 fails to link musl (plan §3.2)
-  CARGO_ZIGBUILD_VERSION: 0.24.1
+  CARGO_ZIGBUILD_VERSION: 0.25.1 # 0.24 passes rustc 1.101's -mfix-cortex-a53-843419 on to zig, which refuses it
   TARGETS: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
 jobs:

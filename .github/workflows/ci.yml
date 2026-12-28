@@ -20,7 +20,7 @@ env:
   CARGO_INCREMENTAL: 0
   RUST_BACKTRACE: 1
   ZIG_VERSION: 0.15.2 # 0.16 fails to link musl (plan §3.2)
-  CARGO_ZIGBUILD_VERSION: 0.24.1
+  CARGO_ZIGBUILD_VERSION: 0.25.1 # 0.24 passes rustc 1.101's -mfix-cortex-a53-843419 on to zig, which refuses it
 
 jobs:
   rust:
@@ -67,11 +67,19 @@ jobs:
           key: msrv
       - run: cargo check --workspace --all-targets --locked
 
+  # Both release targets, each on its native runner as in release.yml: a toolchain that
+  # stops linking one of them fails here, not on the release tag.
   musl:
-    name: static musl build (x86_64)
-    runs-on: ubuntu-24.04
+    name: static musl build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, target: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }
+          - { arch: aarch64, target: aarch64-unknown-linux-musl, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     env:
-      TARGET: x86_64-unknown-linux-musl
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -85,7 +93,7 @@ jobs:
           tool: cargo-zigbuild@${{ env.CARGO_ZIGBUILD_VERSION }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: musl
+          key: musl-${{ matrix.arch }}
       - run: cargo zigbuild --release --locked --target "$TARGET" -p cinelog
       - name: Smoke test
         run: |
