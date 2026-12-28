@@ -2,9 +2,11 @@
 
 What changed in each release of cinelog. The GitHub release of a version shows its section, followed by the list of commits.
 
-## 1.3.0 — 2026-12-28
+## 1.3.1 — 2026-12-28
 
 Works inside ZischT, and records the commands typed on remote hosts there.
+
+There is no release 1.3.0: its tag exists, but the release build did not link the aarch64 binary with the build tools pinned then, and nothing was published. 1.3.1 is the same source with the release workflow fixed.
 
 ### Block terminals (ZischT, Warp)
 
