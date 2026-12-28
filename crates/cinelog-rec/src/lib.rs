@@ -30,6 +30,7 @@ mod reg;
 mod screen;
 mod seq;
 mod setup;
+mod term;
 mod tmux;
 mod writer;
 

@@ -275,6 +275,7 @@ The most useful keys:
 | `record.input` | `true` | Record keystrokes (subject to the password rules above) |
 | `record.input_suppress` | `["password-prompt", "prompt-heuristic", "paused", "terminal-responses"]` | Add `"relay"` to drop all keystrokes while sudo, ssh and the like run in the foreground |
 | `record.nested` | `"pause"` | What your recording does while a nested `sudo` recording runs: `pause`, `record` (copies root content into your personal cast) or `ignore` |
+| `record.terminal_hooks` | `true` | Inside a block terminal (ZischT, Warp): keep its shell-integration traffic out of the cast and take the commands typed on remote hosts from it ([below](#block-terminals-zischt)) |
 | `record.mirror_cmdline` | `true` | Show the foreground command in the recorder's command line (tmux automatic-rename) |
 | `record.rotate_mb`, `record.rotate_days` | `512`, `7` | Continue long sessions in a new part. The UI shows one session |
 | `shell.motd`, `shell.banners`, `shell.title`, `shell.title_link` | `true`, `true`, `true`, `false` | Prompt-side extras; `title_link` puts the session URL into the window title |
@@ -329,6 +330,27 @@ cargo build --release --locked                                # target/release/c
     here" keep working.
   - It mirrors the foreground command into its own command line, so tmux automatic-rename
     shows `vim` or `sleep` rather than `cinelog`. `ps -o comm` still shows `cinelog`.
+- <a id="block-terminals-zischt"></a>**Block terminals (ZischT).** ZischT shows every
+  command as a block; for that it bootstraps each shell itself, so the plugin cannot
+  replace the shell with the recorder there. ZischT instead starts `cinelog rec` as the
+  process of every zsh tab when it finds cinelog (its setting `session.record_with_cinelog`,
+  on by default). Blocks, completions and the rest of the terminal work as without
+  cinelog, and so does recording, search and the web UI.
+  - The terminal's own traffic (the bootstrap script it types, its shell hooks, the output
+    of its helper commands) is not recorded. Every block starts and ends with the right-aligned
+    Begin/End line and its time (`shell.banners`), on remote hosts too.
+  - **Commands on remote hosts.** `ssh host` in ZischT gives blocks on the remote host with
+    nothing installed there. cinelog records each of those commands as its own entry, with
+    its output, exit status, working directory, and the remote user and host, nested under
+    the local `ssh host` command. `cinelog search --host db1 TERM` finds them. They come
+    from the terminal's unauthenticated shell hooks and are marked `src: "term"`
+    ([PROTOCOL.md §9](docs/PROTOCOL.md#9-block-terminals-zischt-warp)); `typed` is the line
+    as the remote shell reports it, without `expanded` or `pipestatus`.
+  - A terminal of that family that does not start the recorder (upstream Warp, a ZischT
+    with the setting off) gets a shell that works and is not recorded, with one warning.
+  - If a remote host has cinelog installed too, its plugin stays quiet inside ZischT's ssh
+    integration (one warning): the recording on your machine has the commands. Use
+    `command ssh host` for a plain login that the remote cinelog records itself.
 - **Login shells.** The outer shell execs into the recorder while it reads `.zshrc`. The
   recorded inner shell is not a login shell, so **`.zlogin` does not run**. Move its
   content to `.zshrc`. Exported variables can also go to `.zprofile`, which the outer login

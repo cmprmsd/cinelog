@@ -32,6 +32,7 @@ import type {
   SearchResponse,
   Session,
   SessionDetail,
+  HostList,
   SessionPage,
   SnippetPart,
   Status,
@@ -281,6 +282,12 @@ export async function startMock(opts: { port?: number; dist?: string } = {}): Pr
   }
 
   // ---- sessions and tree -----------------------------------------------------------------
+
+  /** `GET /api/hosts`: the hosts of the fixture sessions. */
+  function hostList(): HostList {
+    const names = [...new Set(visible().map((f) => f.session.host))].sort();
+    return { hosts: names.map((name) => ({ name, remote: false })) };
+  }
 
   function sessionList(sp: URLSearchParams): SessionPage {
     let list = visible().map((f) => f.session);
@@ -621,6 +628,7 @@ export async function startMock(opts: { port?: number; dist?: string } = {}): Pr
     if (path === '/api/status') return json(res, 200, status());
     if (path === '/api/sessions') return json(res, 200, sessionList(sp));
     if (path === '/api/tree') return json(res, 200, tree(sp));
+    if (path === '/api/hosts') return json(res, 200, hostList());
     if (path === '/api/search') return json(res, 200, search(sp));
 
     const m = /^\/api\/sessions\/([^/]+)(\/.*)?$/.exec(path);

@@ -1,5 +1,5 @@
 //! The running recorder (plan §5.1): main thread (input, signals, foreground polling,
-//! mirroring, clock), output thread (master → scanner → host tty → events) and the writer
+//! mirroring, clock), output thread (master → scanner → events → host tty) and the writer
 //! thread. Everything here happens after the decision to record; [`record`] fails only
 //! before the fork, which lets the caller fall back to an unrecorded shell.
 
@@ -21,7 +21,7 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use signal_hook::SigId;
 
 use crate::clockwatch::ClockWatch;
-use crate::control::{Control, ControlConfig, FastPoll, Probe};
+use crate::control::{Control, ControlConfig, FastPoll, HostPlan, Probe};
 use crate::events::{self, QUEUE_BUDGET};
 use crate::input::InputRules;
 use crate::mirror::{self, ArgvArea};
@@ -81,6 +81,9 @@ pub(crate) struct Launch {
     pub clock: Arc<dyn Clock>,
     pub detector: Arc<dyn Detector + Send + Sync>,
     pub record: RecordConfig,
+    /// `shell.banners`: print `Begin`/`End` around the commands a block terminal reports
+    /// from shells without the plugin (PROTOCOL §9.6).
+    pub banners: bool,
     /// `shell_pid`, start times and tz are filled in at the fork.
     pub session: SessionInfo,
     pub header: HeaderInfo,
@@ -271,6 +274,9 @@ pub(crate) fn record(mut l: Launch) -> Result<i32, SpawnError> {
             nested: l.record.nested,
             input: rules,
             mirror_cwd: l.effects.mirror_cwd,
+            term_hooks: l.record.terminal_hooks,
+            term_banners: l.record.terminal_hooks && l.banners,
+            cols: l.winsize.ws_col,
         },
         probe,
         Arc::clone(&writer_shared),
@@ -418,7 +424,50 @@ fn reap(child: u32) -> i32 {
     }
 }
 
-/// Output thread: master → scanner → host tty → control (events).
+/// The terminal's side of the output. It is the shell's output byte for byte, except in a
+/// block terminal with banners on (PROTOCOL §9.6): there [`HostPlan`] says where a banner
+/// goes, and the start of a possible hook waits until it is clear what it is.
+#[derive(Debug, Default)]
+struct HostStream {
+    /// Output bytes written so far (banners not counted).
+    written: u64,
+    /// Output after `written` that is not written yet.
+    held: Vec<u8>,
+}
+
+impl HostStream {
+    /// What to write now for the next chunk `out` and its plan.
+    fn next(&mut self, out: &[u8], plan: Option<HostPlan>) -> Vec<u8> {
+        self.held.extend_from_slice(out);
+        let Some(plan) = plan else {
+            self.written += self.held.len() as u64;
+            return std::mem::take(&mut self.held);
+        };
+        let mut buf = Vec::with_capacity(self.held.len());
+        let mut done = 0;
+        for (at, text) in plan.inserts {
+            // A place that is already written lies inside a hook: no banner then.
+            let Some(rel) = at.checked_sub(self.written).and_then(|r| usize::try_from(r).ok()) else {
+                continue;
+            };
+            if rel < done || rel > self.held.len() {
+                continue;
+            }
+            buf.extend_from_slice(&self.held[done..rel]);
+            buf.extend_from_slice(&text);
+            done = rel;
+        }
+        let upto = usize::try_from(plan.upto.saturating_sub(self.written))
+            .unwrap_or(usize::MAX)
+            .clamp(done, self.held.len());
+        buf.extend_from_slice(&self.held[done..upto]);
+        self.held.drain(..upto);
+        self.written += upto as u64;
+        buf
+    }
+}
+
+/// Output thread: master → scanner → control (events, banners) → host tty.
 fn output_loop(
     master: RawFd,
     host_out: &HostOut,
@@ -430,6 +479,7 @@ fn output_loop(
     let mut buf = vec![0u8; DRAIN_CAP + 4096];
     let mut out = Vec::with_capacity(DRAIN_CAP * 2);
     let mut markers = Vec::new();
+    let mut host = HostStream::default();
     loop {
         if flags.stop.load(Ordering::Relaxed) {
             break;
@@ -461,7 +511,11 @@ fn output_loop(
             out.clear();
             markers.clear();
             scanner.feed(&buf[..filled], &mut out, &mut markers);
-            emit_output(host_out, &out, &markers, control, flags);
+            emit_output(host_out, &mut host, &out, &markers, control, flags);
+        } else if !host.held.is_empty() {
+            // Quiet: a held start of a hook that got no end is output after all.
+            let plan = lock(control).host_plan();
+            write_host(host_out, &host.next(&[], plan), flags);
         }
         // Shell reaped and the pty drained: done even if a background job holds the slave.
         if eof || (filled == 0 && flags.child_gone.load(Ordering::SeqCst)) {
@@ -470,13 +524,22 @@ fn output_loop(
     }
     out.clear();
     scanner.finish(&mut out);
-    emit_output(host_out, &out, &[], control, flags);
+    emit_output(host_out, &mut host, &out, &[], control, flags);
+    write_host(host_out, &host.next(&[], None), flags);
     lock(control).set_scanner_bad(scanner.stats().bad_markers());
     let _ = std::io::Write::write_all(&mut &done, b"x");
 }
 
+fn write_host(host_out: &HostOut, bytes: &[u8], flags: &Flags) {
+    if !bytes.is_empty() && !flags.host_dead.load(Ordering::Relaxed) && host_out.write_all(bytes, &flags.stop).is_err()
+    {
+        flags.host_dead.store(true, Ordering::SeqCst);
+    }
+}
+
 fn emit_output(
     host_out: &HostOut,
+    host: &mut HostStream,
     out: &[u8],
     markers: &[cinelog_proto::ScannedMarker],
     control: &Mutex<Control>,
@@ -485,10 +548,14 @@ fn emit_output(
     if out.is_empty() && markers.is_empty() {
         return;
     }
-    if !out.is_empty() && !flags.host_dead.load(Ordering::Relaxed) && host_out.write_all(out, &flags.stop).is_err() {
-        flags.host_dead.store(true, Ordering::SeqCst);
+    // The lock is not held while the terminal is written to.
+    let plan = lock(control).on_output(out, markers);
+    if plan.is_none() && host.held.is_empty() {
+        host.written += out.len() as u64;
+        write_host(host_out, out, flags);
+    } else {
+        write_host(host_out, &host.next(out, plan), flags);
     }
-    lock(control).on_output(out, markers);
 }
 
 /// tmux `ctx` thread: queries at start and every 30 s; stops when the sender is dropped.
@@ -713,6 +780,7 @@ impl MainLoop<'_> {
         if let Some(c) = self.watch.tick(self.clock.realtime_us(), now) {
             lock(self.control).on_clock(c);
         }
+        lock(self.control).on_tick();
     }
 }
 
@@ -745,5 +813,37 @@ pub(crate) mod tests_hook {
         if us > 0 {
             std::thread::sleep(std::time::Duration::from_micros(us));
         }
+    }
+}
+
+#[cfg(test)]
+mod host_stream_tests {
+    use super::{HostPlan, HostStream};
+
+    fn plan(inserts: &[(u64, &str)], upto: u64) -> Option<HostPlan> {
+        Some(HostPlan {
+            inserts: inserts.iter().map(|(at, s)| (*at, s.as_bytes().to_vec())).collect(),
+            upto,
+        })
+    }
+
+    #[test]
+    fn banners_go_where_the_plan_says_and_the_start_of_a_hook_waits() {
+        let mut h = HostStream::default();
+        assert_eq!(h.next(b"abc", None), b"abc");
+        // "XY" may be the start of a hook.
+        assert_eq!(h.next(b"deXY", plan(&[], 5)), b"de");
+        // "XYZ" was one, at 5..8: a line in front of it and one behind it.
+        assert_eq!(
+            h.next(b"Zfg", plan(&[(5, "<end>"), (8, "<begin>")], 10)),
+            b"<end>XYZ<begin>fg"
+        );
+        // A place that is already written gets nothing.
+        assert_eq!(h.next(b"h", plan(&[(3, "late")], 11)), b"h");
+        // A start that got no end is released when the control says so, or at the end.
+        assert_eq!(h.next(b"\x1bP", plan(&[], 11)), b"");
+        assert_eq!(h.next(b"", plan(&[], 12)), b"\x1b");
+        assert_eq!(h.next(b"", None), b"P");
+        assert_eq!((h.written, h.held.len()), (13, 0));
     }
 }

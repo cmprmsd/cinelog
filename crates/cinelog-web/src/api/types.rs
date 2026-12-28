@@ -376,6 +376,9 @@ pub struct Command {
     pub pipestatus: Vec<i32>,
     pub cwd: Option<String>,
     pub user: Option<String>,
+    /// The host the command ran on when that is not the session's: a block terminal
+    /// reported it from a remote login (PROTOCOL.md §9.4).
+    pub host: Option<String>,
     /// The command as typed (`$1` of preexec).
     pub typed: String,
     /// The expanded command (`$3`), when it differs.
@@ -394,6 +397,21 @@ pub struct Command {
 pub struct CommandList {
     pub session: String,
     pub commands: Vec<Command>,
+}
+
+/// One host name of the index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Host {
+    pub name: String,
+    /// No session was recorded there: the name comes from commands a block terminal
+    /// reported from a remote login.
+    pub remote: bool,
+}
+
+/// `GET /api/hosts`: every host a session or a command can be filtered by, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct HostList {
+    pub hosts: Vec<Host>,
 }
 
 /// `GET /api/show`: one entry with its output text, as `cinelog show` prints it (also the
@@ -1576,6 +1594,7 @@ impl From<&im::Command> for Command {
             pipestatus: c.pipestatus.clone(),
             cwd: c.cwd.clone(),
             user: c.user.clone(),
+            host: c.host.clone(),
             typed: c.typed.clone(),
             expanded: c.expanded.clone().filter(|e| *e != c.typed),
             typed_trunc: c.typed_trunc,
@@ -2018,6 +2037,8 @@ pub fn typescript() -> String {
         SessionDetail::decl(&cfg),
         Command::decl(&cfg),
         CommandList::decl(&cfg),
+        Host::decl(&cfg),
+        HostList::decl(&cfg),
         Entry::decl(&cfg),
         Tree::decl(&cfg),
         TreeHost::decl(&cfg),
@@ -2523,6 +2544,7 @@ mod tests {
             confidence: None,
             out_bytes: 3,
             out_truncated: false,
+            host: None,
         };
         assert_eq!(Command::from(&c).expanded, None);
         c.expanded = Some("ls --color=tty".into());

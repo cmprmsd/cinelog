@@ -112,6 +112,8 @@ pub(crate) struct XCommand {
     confidence: Option<F64>,
     out_bytes: u64,
     out_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
 }
 
 impl XCommand {
@@ -143,6 +145,7 @@ impl From<Command> for XCommand {
             confidence: opt(c.confidence),
             out_bytes: c.out_bytes,
             out_truncated: c.out_truncated,
+            host: c.host,
         }
     }
 }
@@ -170,6 +173,7 @@ impl From<XCommand> for Command {
             confidence: x.confidence.map(F64::get),
             out_bytes: x.out_bytes,
             out_truncated: x.out_truncated,
+            host: x.host,
         }
     }
 }

@@ -2,6 +2,30 @@
 
 What changed in each release of cinelog. The GitHub release of a version shows its section, followed by the list of commits.
 
+## Unreleased
+
+Works inside ZischT, and records the commands typed on remote hosts there.
+
+### Block terminals (ZischT, Warp)
+
+- **cinelog and ZischT work together.** ZischT bootstraps every shell it shows blocks for, and the plugin's `exec` into the recorder cut that bootstrap off: the tab never became usable. ZischT now starts `cinelog rec` itself as the process of a zsh tab (`session.record_with_cinelog`, on by default), and the plugin never execs in the middle of a terminal's bootstrap. In a terminal of that family that does not start the recorder, the shell works and is not recorded, with one warning.
+- **The terminal's traffic stays out of the recording.** The bootstrap script the terminal types, its shell hooks and the output of its helper commands are not written to the cast, and the helper commands are not commands.
+- **Commands on remote hosts, with nothing installed there.** After `ssh host` in ZischT, each command typed on the remote host is recorded as its own entry (command line, output, exit status, working directory, remote user and host), nested under the local `ssh host`. `cinelog search --host <remote>` finds them; results show the remote host. Lines that start with a space stay hidden there too.
+- **Begin/End lines in every block.** With `shell.banners` (the default), each block starts and ends with the right-aligned `Begin [time]` / `End   [time]` line, also for the commands on remote hosts: there the recorder writes the two lines, to the terminal and into the recording. Apart from these lines the terminal receives the shell's output unchanged.
+- **The MOTD is the first block of a tab**, and `cs` prints it again.
+- These commands come from the terminal's shell hooks, which are not authenticated: they are marked `src: "term"`, and `record.terminal_hooks = false` turns reading them off. See [PROTOCOL.md §9](https://github.com/cmprmsd/cinelog/blob/main/docs/PROTOCOL.md).
+
+### Web UI
+
+- **The host filter offers the known hosts.** The field completes from the hosts of the index: those sessions were recorded on and those reached through a login in a block terminal (marked "remote login"). Any other name can still be typed.
+- A command that ran on a remote host names it in the command strip's tooltip.
+- Web API, additive: `GET /api/hosts` (`HostList`) and `Command.host`.
+
+### Protocol, index
+
+- Protocol 1, additive: wire kind `term` (a shell a block terminal bootstrapped announces its session id) and cast marker `term-shell`. Older recorders ignore `term`; older readers keep `term-shell` raw.
+- `index.db` moves to schema version 5 with the table `command_hosts` (the host of a command that ran elsewhere than its session). It is migrated on the first start; a binary older than this one then opens the database read-only.
+
 ## 1.2.1 — 2026-12-01
 
 Find in a recording, and output hits that land on the line that matched.

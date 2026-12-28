@@ -81,6 +81,9 @@ process (a VT) has no `holder_comm`.
 | T11 | tmux with automatic-rename: `sleep 5` | The window name shows `sleep`, then `zsh`. New panes open in the current directory |
 | T12 | powerlevel10k instant prompt, with `early.zsh` on the first line of `.zshrc` | Recorded. No p10k warning about console output during initialisation |
 | T13 | Password prompts: `ssh-keygen -p`, `git` HTTPS credentials, `gpg --symmetric`, a remote `sudo` inside ssh | The secrets are not in any `i` event. Text typed at prompts that echo (git user name) is recorded |
+| T14 | ZischT with cinelog installed (zsh; `session.record_with_cinelog` at its default) | The tab becomes usable; the terminal's log has `Starting shell … in the session recorder`. Blocks, completions and the block of the rc files' output (the MOTD with the `cinelog: session` line; `cs` prints it again) show as without cinelog. Each block starts with the right-aligned `Begin [time]` line and ends with `End   [time]`. Recorded once: the cast has no `WARP_BOOTSTRAP`, no `9278;` hook and no `warp_run_generator_command` |
+| T15 | ZischT: `ssh <host>` to a host without cinelog (bash and zsh login shells), there `cd /tmp && false`, an alias, ` echo hidden`, `exit` | Blocks on the remote host, each with its `Begin`/`End` line (none for the hidden command). `cinelog search --host <host> ''` lists each remote command with the remote user and host, the whole line as typed and its exit status; `-a` finds their output. The line after the space is no command (one `skip` marker). `cinelog show` of the `ssh` command still has the whole login |
+| T16 | ZischT with `ZISCHT_SESSION_RECORDER=off` (or `session.record_with_cinelog = false`), plugin still in `.zshrc` | The tab becomes usable and is not recorded; one `cinelog: not recording: the terminal bootstraps this shell …` line |
 
 ## 3. aarch64
 
@@ -128,6 +131,7 @@ process (a VT) has no `holder_comm`.
 | W7 | Forget a command that printed a unique word | The word is gone from search, and playback shows `[redacted by <you>]`. `cinelog search -a <the command line>` no longer finds its echo either |
 | W8 | A large cast (hundreds of MB): open it and seek through chapters | First open under 6 s, later opens under 1 s; seeks under 2 s |
 | W9 | DECRSPS and other rare VT sequences in the player (for example `vttest`, menu 11) | Playback matches the terminal |
+| W10 | Search filters, host field, after recording in ZischT with an `ssh` login | The field offers every recorded host and the remote one ("remote login"); choosing the remote host lists the commands typed there, shown as `user@remotehost` |
 
 ## Result sheet
 
@@ -141,11 +145,11 @@ machine: <distro, kernel, zsh, tmux>   arm: <machine>
 |---------|-----------|----------------|-------|
 | 0 auto  | all       | pass/fail      |       |
 | 1 root  | R1–R10    |                |       |
-| 2 terms | T1–T13    |                |       |
+| 2 terms | T1–T16    |                |       |
 | 3 arm   | A1–A3     |                |       |
 | 4 rel   | L1–L9     |                |       |
 | 5 upg   | U1–U6     |                |       |
-| 6 web   | W1–W9     |                |       |
+| 6 web   | W1–W10    |                |       |
 ```
 
 Milestone records: [VERIFY-M1.md](dev/VERIFY-M1.md) (recorder and plugin),

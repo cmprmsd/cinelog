@@ -214,6 +214,7 @@ export function toCommand(f: FixSession, c: FixCommand): Command {
     pipestatus: c.exit === null ? [] : [c.exit],
     cwd: c.cwd,
     user: f.session.user,
+    host: null,
     typed: c.typed,
     expanded: null,
     typed_trunc: false,

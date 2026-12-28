@@ -96,11 +96,9 @@ fn command_header(s: &mut String, c: &Command, sess: &SessionSummary, env: &Env)
         facts.push(text::one_line(cwd, 200));
     }
     let user = c.user.as_deref().unwrap_or(&sess.user);
-    facts.push(format!(
-        "{}@{}",
-        text::one_line(user, 64),
-        text::one_line(&sess.host, 64)
-    ));
+    // A command a block terminal reported from a remote host carries its own.
+    let host = c.host.as_deref().unwrap_or(&sess.host);
+    facts.push(format!("{}@{}", text::one_line(user, 64), text::one_line(host, 64)));
     let _ = writeln!(s, "{}", facts.join(" · "));
     if c.depth > 0 {
         let parent = c
@@ -302,6 +300,16 @@ mod tests {
         let mut env = env();
         let plain = render(&entry, &d, 100, &env);
         assert!(plain.contains("nested shell, depth 1 inside command 6\n"), "{plain}");
+        // A command a block terminal reported from a remote host names that host.
+        let mut remote = d.clone();
+        let c = remote.command.as_mut().unwrap();
+        c.user = Some("deploy".into());
+        c.host = Some("db1".into());
+        assert!(
+            render(&entry, &remote, 100, &env).contains(" · deploy@db1\n"),
+            "{plain}"
+        );
+        assert!(!plain.contains("@db1"), "{plain}");
         assert!(plain.contains("≈ approximate boundaries (legacy import, confidence 0.82)\n"));
         env.style = Style::COLOR;
         let colored = render(&entry, &d, 100, &env);

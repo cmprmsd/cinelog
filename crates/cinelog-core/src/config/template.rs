@@ -38,6 +38,10 @@ const BODY: &str = "
 # input_suppress = [\"password-prompt\", \"prompt-heuristic\", \"paused\", \"terminal-responses\"]
 # relays = [\"sudo\", \"su\", \"doas\", \"ssh\", \"mosh-client\", \"docker\", \"podman\", \"kubectl\", \"tmux: client\"]
 # strip_markers = true
+## In ZischT (and Warp): take the commands of shells without this plugin, such as the
+## remote shell of an ssh login, from the terminal's own shell hooks, and keep the
+## terminal's bootstrap script out of the cast.
+# terminal_hooks = true
 ## What the outer recorder does while a nested (sudo) recording runs:
 ##   pause  – write a link marker and pause
 ##   record – keep recording. WARNING: this copies root/team session content into your

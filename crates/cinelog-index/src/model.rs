@@ -374,6 +374,10 @@ pub struct Command {
     pub confidence: Option<f64>,
     pub out_bytes: u64,
     pub out_truncated: bool,
+    /// Where the command ran, when that is not the session's host: set for commands a
+    /// block terminal reported from another shell (`src: "term"`, PROTOCOL.md §9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl Command {
@@ -401,6 +405,7 @@ impl Command {
             confidence: None,
             out_bytes: 0,
             out_truncated: false,
+            host: reported_host(c),
         }
     }
 
@@ -1330,6 +1335,12 @@ pub fn legacy_uuid(file_name: &str, size: u64, sha256_first_mib: &str) -> String
 }
 
 // ------------------------------------------------------------------ helpers
+
+/// The host of a command a terminal reported (the plugin's own `host` is the session's).
+fn reported_host(c: &cinelog_proto::Cmd) -> Option<String> {
+    let from_terminal = c.extra.get("src").and_then(|v| v.as_str()) == Some(cinelog_proto::SRC_TERM);
+    from_terminal.then(|| non_empty(&c.host)).flatten()
+}
 
 fn non_empty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())

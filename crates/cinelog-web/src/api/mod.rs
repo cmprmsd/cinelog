@@ -43,8 +43,8 @@ use axum::routing::{get, post};
 use self::db::blocking;
 use self::extract::{ApiJson, ApiPath, ApiQuery};
 use self::types::{
-    BusEvent, CommandList, Entry, ForgetRequest, Forgotten, ImportReport, SearchParams, SearchResponse, SessionDetail,
-    SessionPage, SessionParams, ShowParams, Status, Tree, TreeParams,
+    BusEvent, CommandList, Entry, ForgetRequest, Forgotten, HostList, ImportReport, SearchParams, SearchResponse,
+    SessionDetail, SessionPage, SessionParams, ShowParams, Status, Tree, TreeParams,
 };
 use crate::error::Result;
 use crate::state::{AppState, Principal};
@@ -53,6 +53,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/status", get(status))
         .route("/sessions", get(session_list))
+        .route("/hosts", get(hosts))
         .route("/tree", get(tree))
         .route("/sessions/{uuid}", get(session_detail))
         .route("/sessions/{uuid}/commands", get(commands))
@@ -70,6 +71,10 @@ async fn status(State(st): State<AppState>) -> Result<Json<Status>> {
 
 async fn session_list(State(st): State<AppState>, ApiQuery(p): ApiQuery<SessionParams>) -> Result<Json<SessionPage>> {
     blocking(move || sessions::list(&st.ctx, &p)).await.map(Json)
+}
+
+async fn hosts(State(st): State<AppState>) -> Result<Json<HostList>> {
+    blocking(move || sessions::hosts(&st.ctx)).await.map(Json)
 }
 
 async fn tree(State(st): State<AppState>, ApiQuery(p): ApiQuery<TreeParams>) -> Result<Json<Tree>> {

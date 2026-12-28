@@ -388,6 +388,7 @@ pub(crate) mod testutil {
             confidence: None,
             out_bytes: 0,
             out_truncated: false,
+            host: None,
         }
     }
 

@@ -77,7 +77,8 @@ of JSON costs about 1.2 ms.
 
 ### 1.3 Other sequences the plugin emits
 
-These are standard and pass through to the terminal unchanged:
+These are standard and pass through to the terminal unchanged (OSC 133 not in a block
+terminal, §9.3):
 
 | Sequence | When |
 |---|---|
@@ -107,6 +108,7 @@ event position is authoritative.
 | `cmd` | plugin preexec | session | each command whose line does not start with a space |
 | `skip` | plugin preexec | session | each command whose line starts with a space (no text) |
 | `done` | plugin precmd | session | after a `cmd` of the same shell |
+| `term` | plugin precmd | session | when a block terminal bootstrapped this shell (§9.3): at the first prompt that sees its session id, and again if the id changes |
 | `user-pause` | `cinelog pause` | session | on request |
 | `user-resume` | `cinelog resume` | session | on request |
 | `nested-start` | inner recorder | `-` | right after the inner recorder started recording |
@@ -135,6 +137,9 @@ exclusions).
 **`done`** — `sh` (u32, *req*); `n` (u64, *req*): the `n` of the `cmd` it closes; `exit`
 (i32, *req*): `$?`; `pipestatus` (array of i32); `cwd` (str, cwd after the command); `t`
 (f64).
+
+**`term`** — `sh` (u32, *req*); `session` (u64, *req*): the id the terminal gave this shell
+(`$WARP_SESSION_ID`). Not written to the cast.
 
 **`user-pause` / `user-resume`** — `reason` (str): free text from `--reason`; `pid` (u32):
 pid of the requesting `cinelog` process.
@@ -328,6 +333,7 @@ halves arrive more than 1 s apart, or one interleaved with other bytes.
 | `cmd` | as received | `seq` + the `cmd` fields |
 | `done` | as received | `seq` (if matched) + the `done` fields |
 | `skip` | as received | the `skip` fields |
+| `term-shell` | once per shell a block terminal reported, before that shell's first `cmd` (§9.4) | `sh` (the synthetic id of its commands), `shell` (`bash`/`zsh`/…), `user`, `host`, `via` (`local`/`subshell`/`ssh`) |
 | `pause` | pause starts | `reason` (`multiplexer`/`nested`/`user`), `detail` |
 | `resume` | pause ends | `reason` (`nested-end`/`foreground`/`user`), `alt_fixup` |
 | `nested` | corroborated `nested-start` | `child_uuid`, `scope`, `user`, `sudo_user`, `url`, `pid`, `starttime`, `mode` (`pause`/`record`) |
@@ -507,3 +513,146 @@ messages (nonce `-`) are accepted only after process-tree corroboration (§4.5),
 same-uid process could also fake (prctl comm); this is documented, not prevented. TEAM
 recording is a convenience: pausing, the kill switch, `nested = "ignore"` and
 leading-space commands are allowed, and every pause or skip leaves a visible marker.
+
+## 9. Block terminals (ZischT, Warp)
+
+A block terminal draws every command and its output as a block. For that it bootstraps
+each shell it shows: it starts the shell without rc files, types a script into it (which
+sources the rc files itself and installs the terminal's own `preexec`/`precmd` hooks), and
+the shell then reports its prompts and commands to the terminal in-band. The terminal's
+ssh wrapper does the same with the login shell of a remote host, where nothing is
+installed. cinelog works inside such a terminal, and reads those reports for the shells
+that have no cinelog plugin.
+
+### 9.1 Who starts the recorder
+
+The plugin MUST NOT `exec` the recorder while the terminal's script is still running in
+this shell: the script would end with the shell it runs in, and the terminal would wait
+for a bootstrap that never finishes. The plugin sees that state as `$WARP_SESSION_ID` set
+and `$WARP_BOOTSTRAPPED` unset; it then stays unrecorded and says so once.
+
+Instead the terminal starts the recorder as the process of its tab:
+
+```
+cinelog rec -- <zsh> -l -g --no-rcs
+```
+
+`cinelog rec` runs that shell on its own pty and passes every byte in both directions, so
+the terminal bootstraps the recorded shell through it. The plugin, sourced from the
+terminal's script, finds the nonce (§6.2) and marks commands as in any recorded shell.
+ZischT does this for zsh when it finds cinelog (`session.record_with_cinelog`, default on;
+`ZISCHT_SESSION_RECORDER=<path>|off` overrides the lookup of
+`${ZIM_HOME:-~/.zim}/modules/cinelog/bin/cinelog`, `~/.local/bin/cinelog`, `$PATH`).
+Where the recorder does not record (kill switch, a tty that is recorded already, an init
+failure), it execs the shell as always (§6.4) and the terminal works as without cinelog.
+
+### 9.2 Hooks
+
+The recorder reads the terminal's sequences in the shell's **output**, on the recording
+path only: the terminal receives every byte unchanged. `record.terminal_hooks = false`
+turns all of §9 off; the sequences are then recorded as output.
+
+| Sequence | Meaning |
+|---|---|
+| `ESC P $ d <hex> ST`, `ESC ] 9278 ; d ; <hex> BEL\|ST` | a hook, JSON in lowercase or uppercase hex |
+| `ESC P $ f <json> ST`, `ESC ] 9278 ; f ; <json> BEL\|ST` | a hook, JSON as text |
+| `ESC ] 9277 ; A BEL` … `ESC ] 9277 ; B BEL` | output of a helper command the terminal ran for itself |
+| `ESC ] 9279 BEL` | reset of the terminal's grid |
+
+`ST` is `ESC \\` or the byte `0x9c`. A hook is `{"hook": <name>, "value": {…}}`. Read are
+`InitShell` (`session_id`, `shell`, `user`, `hostname`, `is_subshell`), `SSH`
+(`remote_session_id`), `Preexec` (`session_id`, `command`), `CommandFinished`
+(`session_id`, `exit_code`), `Precmd` (`session_id`, `pwd`), `Bootstrapped` and
+`ExitShell`; every other hook is only removed. Session ids are JSON integers up to 2^64-1.
+
+- All of these sequences, and everything between `9277;A` and `9277;B`, are left out of the
+  cast. They are no content, and a hook holds the command line a second time.
+- A sequence is recognised from its introducer (`ESC P $ d`, `ESC P $ f`, `ESC ] 927`).
+  Any other DCS or OSC passes through untouched. A hook over 8 MiB, one that does not end
+  within 1 s of silence, or one that is not what it looked like is written as output.
+- **Bootstrap.** From `InitShell` until the first `CommandFinished`, `Precmd`, `Preexec` or
+  `Bootstrapped` of that session the terminal is typing its script: `i` and `o` events are
+  not written (at most 30 s or 4 MiB, then recording continues). For the recorded shell
+  itself the terminal types before any hook exists: the recorder therefore holds the first
+  3 s or 64 KiB of a recording back, drops them when an `InitShell` arrives, and writes
+  them with their own timestamps when anything else comes first (a marker of the session,
+  another hook, a resize, the end).
+
+### 9.3 Shells that mark their own commands
+
+A shell with the plugin sends `term` (§2.1) when the terminal has given it a session id.
+The recorder takes no commands from the hooks of that session: the plugin's `cmd`/`done`
+are exact (`typed` and `expanded`, `pipestatus`, `euid`) and authenticated. In such a shell
+the plugin sends no OSC 133 (§1.3: the terminal marks prompts itself and reads OSC 133 as
+part of its own prompt) and leaves no trace of the helper commands the terminal types
+(`warp_run_generator_command…`): no `cmd`, no `skip`, no banner. Its banners are printed
+inside the command's block (§9.6).
+
+### 9.4 Shells without the plugin
+
+Every other session the terminal reports (the remote login shell of `ssh host` in its ssh
+wrapper, a bootstrapped bash or subshell) gets its commands from the hooks:
+
+- `Preexec` → `cmd` with `typed` (below), `cwd` = `pwd` of the last `Precmd`, `user` and
+  `host` from `InitShell`, and `"src":"term"`. `CommandFinished` → `done` with `exit`. No
+  `expanded`, `euid`, `pipestatus` or `t`.
+- `typed`: zsh reports the line as typed in the hook's `command`. bash reports
+  `$BASH_COMMAND` there, which is the first simple command of the line with aliases
+  expanded (`cd /tmp` for `cd /tmp && make`). For shells other than zsh the recorder
+  therefore takes the line the terminal submitted, from the input: the terminal types
+  `0x10` (its "kill buffer" key), the line (inside `ESC [ 200 ~` … `ESC [ 201 ~` where the
+  shell enabled bracketed paste) and a newline. That line is used when the `Preexec`
+  follows it with no prompt (`Precmd`, `CommandFinished`) in between and it is plain text
+  of at most 64 KiB; otherwise `typed` is the hook's `command`. The input is read before
+  the input rules (`record.input`) and kept in memory only until the next hook.
+- `sh` is synthetic: `2^31` and up, one per reported session, so it cannot collide with a
+  pid (`pid_max` ≤ 2^22). `n` counts that session's commands from 1. `seq` continues the
+  recording's (§4.2), and readers nest by `(sh, n)` as always: the commands typed on a
+  remote host are children of the local `ssh host` command, and output between them (the
+  remote prompt) stays with `ssh host`.
+- A `term-shell` marker (§5.1) introduces each such shell before its first `cmd`.
+- The terminal's helper commands are not commands. A command whose line starts with a
+  space is hidden as in §2.1: a `skip` marker with the synthetic `sh` and no text.
+- A reported shell belongs to the command that was running when its `InitShell` arrived
+  (`ssh host`). When that command's `done` arrives, the shell is gone: its open command is
+  closed by readers without an exit status, and later hooks with its session id are
+  ignored. `ExitShell` ends it too.
+- While recording is paused (§4.3) hook commands are not written, like the plugin's.
+
+The index stores the host of such a command next to it (`command_hosts`); search shows it
+and `--host` finds the command under the remote host and under the host of its session.
+
+### 9.5 Trust
+
+Hooks carry no nonce: the terminal's protocol has none, and the remote host cannot know
+one. Whatever can write to the terminal (a remote host, `cat` of a file) can therefore
+forge a hook, exactly as it can forge a block in the terminal itself. The effect is
+bounded: forged hooks can add `cmd`/`done` markers marked `"src":"term"` with a synthetic
+`sh`, and can hide output between a forged `InitShell` and the next hook or 30 s / 4 MiB.
+They cannot alter, close or hide a command the plugin marked, and never reach the host
+terminal differently than without cinelog. Where that is not acceptable, set
+`record.terminal_hooks = false`: local commands are still recorded exactly, and a remote
+login is one `ssh` command with all its output, as in any other terminal.
+
+### 9.6 Banners
+
+With `banners=1` (§6.6) every command has its `Begin [time]` and `End   [time]` line in a
+block terminal too, as its block's first and last line. The terminal opens a command's block
+at its `Preexec` hook and closes it at `CommandFinished`; a line printed outside of the two
+lands in the next block's prompt or nowhere.
+
+- **Shells with the plugin** print their own banners (§3). The terminal appends its hooks
+  to `preexec_functions` and `precmd_functions` after the rc files, so at every prompt of a
+  terminal session the plugin makes sure that `_cl_preexec` runs after `warp_preexec` and
+  `_cl_precmd` before `warp_precmd`.
+- **Shells without the plugin** (§9.4) get the same two lines from the recorder, with its
+  clock and the terminal's width: `Begin` directly behind the `Preexec` hook, `End` directly
+  in front of the `CommandFinished` hook, each followed by CR LF. The lines are written to
+  the terminal and, as output, to the cast. Hidden commands and the terminal's helper
+  commands get none; a command that never reports its end (`exit`) gets no `End`.
+
+This is the one place where the recorder changes what the terminal receives. It does so
+only when `record.terminal_hooks` and `banners` are on and after the first `InitShell` of
+the recording. From then on the start of a possible hook (from its ESC on, at most 64 KiB)
+is passed on once the sequence is complete or has turned out to be something else, at the
+latest after 1 s without output; everything else is passed on as it arrives.

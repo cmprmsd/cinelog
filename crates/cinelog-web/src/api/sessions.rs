@@ -1,6 +1,7 @@
 //! Status, session list and detail, commands, the import report and forget
 //! (docs/API.md §5.1, §5.2, §5.6).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use cinelog_index::model as im;
@@ -9,8 +10,8 @@ use serde_json::Value;
 use super::db::{CmdSpan, Forgets, IndexDb, SessionCursor, SessionFilter, SessionRow, record_span};
 use super::search::limit;
 use super::types::{
-    self as t, CastPart, Command, CommandList, ForgetRequest, ImportFile, ImportReport, Marker, MaskedSpan,
-    SessionDetail, SessionPage, SessionParams, SessionRef, Status,
+    self as t, CastPart, Command, CommandList, ForgetRequest, Host, HostList, ImportFile, ImportReport, Marker,
+    MaskedSpan, SessionDetail, SessionPage, SessionParams, SessionRef, Status,
 };
 use crate::error::{Result, WebError};
 use crate::state::{AppState, WebContext};
@@ -196,6 +197,28 @@ pub(crate) fn visible_commands(db: &IndexDb, forgets: &Forgets, row: &SessionRow
         .into_iter()
         .filter(|c| !forgets.command(uuid, c))
         .collect())
+}
+
+/// `GET /api/hosts`. Nothing of a forgotten session or command names a host.
+pub(crate) fn hosts(ctx: &WebContext) -> Result<HostList> {
+    let db = IndexDb::open(ctx)?;
+    let forgets = Forgets::load(ctx)?;
+    let _snap = db.snapshot()?;
+    let touched: Vec<String> = forgets.touched().map(str::to_owned).collect();
+    let mut hosts: BTreeMap<String, bool> = db.hosts(&forgets.sessions(), &touched)?.into_iter().collect();
+    // Sessions that lost a command or a range: command by command.
+    for uuid in touched.iter().filter(|u| !forgets.session(u)) {
+        let Some(row) = db.session(uuid)? else { continue };
+        for host in visible_commands(&db, &forgets, &row)?
+            .into_iter()
+            .filter_map(|c| c.host)
+        {
+            hosts.entry(host).or_insert(true);
+        }
+    }
+    Ok(HostList {
+        hosts: hosts.into_iter().map(|(name, remote)| Host { name, remote }).collect(),
+    })
 }
 
 pub(crate) fn commands(ctx: &WebContext, uuid: &str) -> Result<CommandList> {

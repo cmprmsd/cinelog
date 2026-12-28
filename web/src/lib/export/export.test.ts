@@ -17,6 +17,7 @@ function cmd(over: Partial<Command> = {}): Command {
     pipestatus: [0],
     cwd: '/srv',
     user: 'alice',
+    host: null,
     typed: 'cat evil.html',
     expanded: null,
     typed_trunc: false,

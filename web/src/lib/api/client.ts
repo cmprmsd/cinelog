@@ -10,6 +10,7 @@ import type {
   ApiError,
   AuthorList,
   CommandList,
+  HostList,
   ErrorCode,
   ExportParams,
   ForgetRequest,
@@ -179,6 +180,7 @@ export const api = {
   deleteAnnotation: (uuid: string) => request<void>('DELETE', `/api/annotations/${seg(uuid)}`),
   annotationAuthors: (signal?: AbortSignal) => get<AuthorList>('/api/annotations/authors', undefined, signal),
   tags: (signal?: AbortSignal) => get<TagList>('/api/tags', undefined, signal),
+  hosts: (signal?: AbortSignal) => get<HostList>('/api/hosts', undefined, signal),
   putTag: (req: TagRequest) => request<Tag>('POST', '/api/tags', { body: req }),
 };
 

@@ -208,6 +208,18 @@ _cl_start() {
   st=$($bin rec --check <&$ifd 2>/dev/null)   # it identifies the tty from stdin
   case ${st%% *} in
     start)
+      # A block terminal (ZischT, Warp) is bootstrapping this shell and sources this file
+      # from its script: an exec now would replace the shell in the middle of it, and the
+      # terminal would wait for a bootstrap that never ends. Such a terminal starts the
+      # recorder itself, as the process of the tab (PROTOCOL.md §9.1).
+      if _cl_term_bootstrapping; then
+        if [[ $WARP_IS_SSH == 1 ]]; then
+          _cl_warn "not recording on this host: the terminal's ssh integration started this shell (the recording of the terminal's host has its commands)"
+        else
+          _cl_warn "not recording: the terminal bootstraps this shell, so it has to start the recorder itself (ZischT: session.record_with_cinelog)"
+        fi
+        return 0
+      fi
       local sh=${${:-/proc/$$/exe}:A}
       [[ -x $sh ]] || sh=${commands[zsh]:-/bin/zsh}
       # A failed exec would end this shell (zsh _exits, no hook runs): exec only a binary that
@@ -229,6 +241,13 @@ _cl_start() {
     *)
       _cl_warn "not recording: '$bin rec --check' failed" ;;
   esac
+}
+
+# A block terminal typed its bootstrap script into this shell and the script has not
+# finished: the terminal's session id is set (a plain shell variable, so no child shell
+# inherits it), its "bootstrapped" flag is not.
+_cl_term_bootstrapping() {
+  [[ -n ${WARP_SESSION_ID:-} && -z ${WARP_BOOTSTRAPPED:-} ]]
 }
 
 # Ends a powerlevel10k instant prompt before the exec: its own cleanup erases the painted
@@ -253,7 +272,7 @@ _cl_autofetch() {
 
 if (( ! ${+_cl_state} )); then
   typeset -g _cl_state= _cl_dir=${${(%):-%x}:A:h} _cl_nonce= _cl_session= _cl_reg=
-  typeset -g _cl_regsig= _cl_regread_sig= _cl_degraded=0
+  typeset -g _cl_regsig= _cl_regread_sig= _cl_degraded=0 _cl_term=
   typeset -gi _cl_n=0 _cl_open=0
   typeset -gA _cl_opt=(motd 1 banners 1 check_free_space 1 external_ip 0 title 1 title_link 0 url '' web '')
   _cl_start
@@ -405,12 +424,51 @@ _cl_ident() {
   return 0
 }
 
+# The session id a block terminal gave this shell when it bootstrapped it, empty without
+# one. Such a terminal reports every command of the shell to itself in-band; the `term`
+# marker tells the recorder that this shell marks its commands itself (PROTOCOL.md §9.3).
+# A subshell is bootstrapped after its first prompt, so this runs at every prompt.
+_cl_term_sync() {
+  emulate -L zsh
+  [[ -n $_cl_term ]] && _cl_term_order
+  [[ ${WARP_SESSION_ID:-} == $_cl_term ]] && return 0
+  typeset -g _cl_term=${WARP_SESSION_ID:-}
+  [[ $_cl_term == <-> ]] || { _cl_term=; return 0; }
+  _cl_emit "\"k\":\"term\",\"sh\":$$,\"session\":$_cl_term"
+}
+
+# The terminal's hooks open a command's block (its preexec) and close it (its precmd).
+# What ours print for a command belongs inside that block: the Begin line after the block
+# opened, the End line before it closed. The terminal appends its hooks after the rc files
+# and moves them around for some prompts, so the order is checked at every prompt.
+_cl_term_order() {
+  emulate -L zsh
+  local -i ours theirs
+  ours=${preexec_functions[(I)_cl_preexec]} theirs=${preexec_functions[(I)warp_preexec]}
+  (( ours && theirs > ours )) && preexec_functions=(${preexec_functions:#_cl_preexec} _cl_preexec)
+  ours=${precmd_functions[(i)_cl_precmd]} theirs=${precmd_functions[(i)warp_precmd]}
+  (( ours <= ${#precmd_functions} && theirs < ours )) &&
+    precmd_functions=(_cl_precmd ${precmd_functions:#_cl_precmd})
+  return 0
+}
+
+# OSC 133 (§1.3): where a command's prompt and output start and how it ended, for the
+# terminal. A block terminal marks all of that itself and reads OSC 133 as part of its own
+# prompt: a second set would change its blocks (the first one empties the block that holds
+# the output of the rc files).
+_cl_mark() {
+  [[ -n $_cl_term ]] || print -rn -- $'\e]133;'$1$'\a'
+}
+
 _cl_preexec() {
   emulate -L zsh; setopt nomultibyte   # ${#...} counts bytes
   [[ -n $_cl_nonce ]] || return 0
+  # A helper command the terminal typed for itself (completions, git state): not a command
+  # of the user, and not a hidden one either.
+  [[ -n $_cl_term && ${1#"${1%%[! ]*}"} == warp_run_generator_command* ]] && return 0
   _cl_now; local t=$REPLY
   if [[ $1 == ' '* ]]; then   # leading space: no command text, only a visible skip marker
-    print -rn -- $'\e]133;C\a'
+    _cl_mark C
     _cl_emit "\"k\":\"skip\",\"sh\":$$,\"t\":$t"
     _cl_open=2
     return 0
@@ -432,7 +490,7 @@ _cl_preexec() {
   done
   [[ -n $trunc ]] && rest+=",\"trunc\":true"
   (( _cl_n++ ))
-  print -rn -- $'\e]133;C\a'
+  _cl_mark C
   _cl_emit "\"k\":\"cmd\",\"sh\":$$,\"n\":$_cl_n,\"typed\":\"$et\",\"expanded\":\"$ee\"$rest"
   _cl_open=1
   [[ $_cl_opt[banners] == 1 ]] && _cl_banner Begin
@@ -452,19 +510,21 @@ _cl_precmd() {
     return 0
   fi
   (( ${+_cl_said_hello} )) || { typeset -g _cl_said_hello=1; _cl_hello; }
+  _cl_term_sync
   if (( _cl_open == 1 )); then
-    print -rn -- $'\e]133;D;'$ex$'\a'
+    _cl_mark "D;$ex"
     _cl_now; local t=$REPLY
     _cl_jstr "$PWD"
     _cl_emit "\"k\":\"done\",\"sh\":$$,\"n\":$_cl_n,\"exit\":$ex,\"pipestatus\":[$ps],\"cwd\":\"$REPLY\",\"t\":$t"
     [[ $_cl_opt[banners] == 1 ]] && _cl_banner 'End  '
   elif (( _cl_open == 2 )); then
-    print -rn -- $'\e]133;D;'$ex$'\a'
+    _cl_mark "D;$ex"
   fi
   _cl_open=0
   setopt localoptions extendedglob nomultibyte
   local p=${PWD//(#m)[^A-Za-z0-9\/._~-]/%${(l:2::0:)$(( [##16] #MATCH & 255 ))}}
-  print -rn -- $'\e]133;A\a\e]7;file://'$HOST$p$'\a'
+  _cl_mark A
+  print -rn -- $'\e]7;file://'$HOST$p$'\a'
   [[ $_cl_opt[title_link] == 1 && $_cl_opt[title] == 1 ]] && _cl_title
   _cl_check_degraded
   return 0
@@ -474,7 +534,7 @@ _cl_zshexit() {   # `exit` typed at the prompt: close its command
   local ex=$?
   emulate -L zsh
   (( _cl_open == 1 && ! ZSH_SUBSHELL )) || return 0   # zsh also runs it for `( exit )`
-  print -rn -- $'\e]133;D;'$ex$'\a'
+  _cl_mark "D;$ex"
   _cl_now
   _cl_emit "\"k\":\"done\",\"sh\":$$,\"n\":$_cl_n,\"exit\":$ex,\"pipestatus\":[$ex],\"t\":$REPLY"
   _cl_open=0
