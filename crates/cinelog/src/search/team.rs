@@ -403,6 +403,8 @@ fn command(c: wire::Command) -> im::Command {
         confidence: c.confidence,
         out_bytes: c.out_bytes,
         out_truncated: c.out_truncated,
+        // `null` from a server that does not report it yet.
+        host: c.host,
     }
 }
 
@@ -467,6 +469,7 @@ mod tests {
             pipestatus: vec![1],
             cwd: Some("/etc".into()),
             user: Some("root".into()),
+            host: None,
             typed: typed.into(),
             expanded: None,
             typed_trunc: false,

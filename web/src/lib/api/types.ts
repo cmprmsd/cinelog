@@ -168,6 +168,11 @@ depth: number, t_start: number,
  */
 t_end: number | null, ts_start: number, ts_end: number | null, exit: number | null, pipestatus: Array<number>, cwd: string | null, user: string | null, 
 /**
+ * The host the command ran on when that is not the session's: a block terminal
+ * reported it from a remote login (PROTOCOL.md §9.4).
+ */
+host: string | null, 
+/**
  * The command as typed (`$1` of preexec).
  */
 typed: string, 
@@ -185,6 +190,15 @@ typed_trunc: boolean,
 approx: boolean, confidence: number | null, out_bytes: number, out_truncated: boolean, };
 
 export type CommandList = { session: string, commands: Array<Command>, };
+
+export type Host = { name: string, 
+/**
+ * No session was recorded there: the name comes from commands a block terminal
+ * reported from a remote login.
+ */
+remote: boolean, };
+
+export type HostList = { hosts: Array<Host>, };
 
 export type Entry = { session: Session, 
 /**

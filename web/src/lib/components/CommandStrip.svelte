@@ -32,6 +32,8 @@
     parts.push(`exit ${c.exit ?? '?'}`);
     if (c.t_end !== null) parts.push(fmtDuration(c.t_end - c.t_start));
     if (c.cwd) parts.push(c.cwd);
+    // A command a block terminal reported from a remote login.
+    if (c.host) parts.push(`on ${c.user ? `${c.user}@` : ''}${c.host}`);
     if (c.approx) parts.push(`approximate boundaries${c.confidence !== null ? ` (${Math.round(c.confidence * 100)}%)` : ''}`);
     return parts.join('\n');
   };

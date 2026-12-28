@@ -379,7 +379,7 @@ fn upsert_command(tx: &Transaction<'_>, sid: i64, c: &crate::model::Command, red
         .transpose()?;
     let typed = redact.apply(&c.typed);
     let expanded = c.expanded.as_deref().map(|e| redact.apply(e));
-    Ok(tx
+    let id: i64 = tx
         .prepare_cached(
             "INSERT INTO commands(session_id, seq, parent_seq, depth, shell_pid, t_start, t_end, ts_start, ts_end, exit,
                pipestatus, cwd, user, euid, typed, expanded, typed_trunc, approx, confidence, out_bytes, out_truncated)
@@ -418,7 +418,16 @@ fn upsert_command(tx: &Transaction<'_>, sid: i64, c: &crate::model::Command, red
                 c.out_truncated,
             ],
             |r| r.get(0),
-        )?)
+        )?;
+    // Rare (commands a terminal reported from a remote host): no statement for the rest.
+    if let Some(host) = &c.host {
+        tx.prepare_cached(
+            "INSERT INTO command_hosts(command_id, host) VALUES(?1, ?2)
+             ON CONFLICT(command_id) DO UPDATE SET host = excluded.host WHERE host <> excluded.host",
+        )?
+        .execute(params![id, host])?;
+    }
+    Ok(id)
 }
 
 fn command_id(tx: &Transaction<'_>, sid: i64, seq: Seq, cache: &mut HashMap<Seq, Option<i64>>) -> Result<Option<i64>> {
@@ -877,7 +886,7 @@ impl IndexWriter for SqliteWriter {
             tx.execute_batch(&format!("DROP TRIGGER \"{name}\""))?;
         }
         tx.execute_batch(
-            "DELETE FROM outputs; DELETE FROM commands; DELETE FROM markers; DELETE FROM activity; DELETE FROM segments;
+            "DELETE FROM outputs; DELETE FROM command_hosts; DELETE FROM commands; DELETE FROM markers; DELETE FROM activity; DELETE FROM segments;
              DELETE FROM zst_frames; DELETE FROM cast_parts; DELETE FROM index_state; DELETE FROM legacy_import;
              DELETE FROM sessions;
              INSERT INTO out_fts(out_fts) VALUES('delete-all');

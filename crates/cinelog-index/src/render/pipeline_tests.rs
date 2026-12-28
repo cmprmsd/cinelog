@@ -224,6 +224,61 @@ fn nested_shells_and_missing_dones() {
     assert_eq!(first_outer, [0, 1], "line ordinals continue when the owner recurs");
 }
 
+/// `ssh db1` in a block terminal: the commands on db1 come from the terminal's hooks
+/// (PROTOCOL §9) with a synthetic shell id, the remote user and host.
+#[test]
+fn commands_a_terminal_reported_from_a_remote_host() {
+    let d = tempfile::tempdir().unwrap();
+    let mut c = CastFile::new(d.path(), 1, 40, 10, 0);
+    let remote = |seq: u64, n: u64, typed: &str| {
+        format!(
+            r#"{{"cl":1,"k":"cmd","seq":{seq},"sh":2147483648,"n":{n},"typed":"{typed}","cwd":"/srv","user":"root","host":"db1","src":"term"}}"#
+        )
+    };
+    c.m(1.0, &cmd(1, 100, 1, "ssh db1"))
+        .o(1.1, "Last login\r\n")
+        .m(
+            1.5,
+            r#"{"cl":1,"k":"term-shell","sh":2147483648,"shell":"bash","user":"root","host":"db1","via":"ssh"}"#,
+        )
+        .m(2.0, &remote(2, 1, "uptime"))
+        .o(2.1, "up 3 days\r\n")
+        .m(2.2, &done(2, 2147483648, 1, 0))
+        .m(3.0, &remote(3, 2, "exit"))
+        .o(3.1, "logout\r\n")
+        .m(4.0, &done(1, 100, 1, 0))
+        .ev(5.0, EventCode::Exit, "0");
+    c.flush();
+    let mem = MemIndex::new();
+    index(&mem, &c.path, ALL);
+    let cmds = mem.commands(U);
+    let row = |seq: u64| cmds.iter().find(|c| c.seq == seq).unwrap();
+    assert_eq!(
+        (row(1).host.as_deref(), row(1).depth),
+        (None, 0),
+        "the plugin's host is the session's"
+    );
+    assert_eq!(
+        (
+            row(2).host.as_deref(),
+            row(2).user.as_deref(),
+            row(2).parent_seq,
+            row(2).exit
+        ),
+        (Some("db1"), Some("root"), Some(1), Some(0))
+    );
+    assert_eq!(
+        (row(3).parent_seq, row(3).exit, row(3).t_end),
+        (Some(1), None, Some(4.0))
+    );
+    assert_eq!(texts(&mem, ChunkKind::Primary, Some(2)), ["up 3 days"]);
+    assert_eq!(texts(&mem, ChunkKind::Primary, Some(1)), ["Last login"]);
+    assert!(
+        mem.markers(U).iter().all(|m| m.kind != "term-shell"),
+        "not a timeline event"
+    );
+}
+
 #[test]
 fn markers_ctx_stats_and_clock() {
     let d = tempfile::tempdir().unwrap();

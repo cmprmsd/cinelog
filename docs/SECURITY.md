@@ -25,6 +25,7 @@ uses synthetic data. Never send real recordings.
 | Terminal output | Yes, everything the shell's PTY prints | Including the output of commands that start with a space (they only lose their command entry) |
 | Keystrokes (`i` events) | Yes, with exceptions | Not recorded: while the terminal is in password mode (echo off, canonical input), after a prompt that ends in `password:`, `passphrase:`, `passcode:`, `PIN:` or `token:` (also German `Passwort`/`Kennwort`), while the recording is paused, and terminal answers (cursor reports and the like). The optional `"relay"` rule (`record.input_suppress`) also drops everything typed while `sudo`, `ssh`, `docker`, `kubectl` and similar run in the foreground. It is off by default |
 | Command lines | Yes: the typed text and zsh's expansion, byte-exact | A command that starts with a space leaves only a "hidden command" marker |
+| Commands on remote hosts (ZischT, Warp) | Yes, inside a block terminal: each command typed in the terminal's ssh integration, with the remote user, host and working directory, taken from the terminal's shell hooks ([PROTOCOL.md §9](PROTOCOL.md#9-block-terminals-zischt-warp)) | Not the terminal's bootstrap script or its hook traffic. A leading space hides the command there too. The hooks are not authenticated (§9.5); `record.terminal_hooks = false` turns reading them off |
 | Context | user, uid/euid, `SUDO_USER`, host, tty, tmux pane, cwd, exit status, times | |
 
 **There is no automatic redaction** in either scope: no regex scrubbing of secrets at record

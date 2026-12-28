@@ -399,6 +399,18 @@ pub struct Skip {
     pub extra: Extra,
 }
 
+/// `term`: the shell is one a block terminal (ZischT, Warp) bootstrapped as its session
+/// `session`. The shell marks its own commands, so the recorder takes none of that
+/// session's commands from the terminal's hooks (§9.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TermAnnounce {
+    pub sh: u32,
+    /// The terminal's id of the shell session (`session_id` of its hooks).
+    pub session: u64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
 /// `user-pause` / `user-resume`, sent by `cinelog pause` / `cinelog resume`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PauseRequest {
@@ -442,6 +454,7 @@ pub enum WireMessage {
     Cmd(Cmd),
     Done(Done),
     Skip(Skip),
+    Term(TermAnnounce),
     UserPause(PauseRequest),
     UserResume(PauseRequest),
     NestedStart(NestedInfo),
@@ -460,6 +473,7 @@ impl WireMessage {
             Self::Cmd(_) => "cmd",
             Self::Done(_) => "done",
             Self::Skip(_) => "skip",
+            Self::Term(_) => "term",
             Self::UserPause(_) => "user-pause",
             Self::UserResume(_) => "user-resume",
             Self::NestedStart(_) => "nested-start",
@@ -491,6 +505,7 @@ impl WireMessage {
             "cmd" => Self::Cmd(from_obj(obj)?),
             "done" => Self::Done(from_obj(obj)?),
             "skip" => Self::Skip(from_obj(obj)?),
+            "term" => Self::Term(from_obj(obj)?),
             "user-pause" => Self::UserPause(from_obj(obj)?),
             "user-resume" => Self::UserResume(from_obj(obj)?),
             "nested-start" => Self::NestedStart(from_obj(obj)?),
@@ -509,6 +524,7 @@ impl WireMessage {
             Self::Cmd(p) => to_obj(p),
             Self::Done(p) => to_obj(p),
             Self::Skip(p) => to_obj(p),
+            Self::Term(p) => to_obj(p),
             Self::UserPause(p) | Self::UserResume(p) => to_obj(p),
             Self::NestedStart(p) | Self::NestedEnd(p) => to_obj(p),
             Self::Unknown { fields, .. } => fields.clone(),
@@ -622,6 +638,45 @@ pub struct ClockSync {
     pub boottime_us: u64,
     #[serde(default)]
     pub reason: ClockReason,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// How a shell that a terminal reports got onto this tty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TermVia {
+    /// The terminal's own session shell.
+    #[default]
+    Local,
+    /// A shell started from another one (`bash`, `sudo -s`, `docker exec`, plain `ssh`).
+    Subshell,
+    /// The login shell of the terminal's ssh wrapper.
+    Ssh,
+}
+
+/// Lowest `sh` of a shell known only from a terminal's hooks. Real pids are far below
+/// (`/proc/sys/kernel/pid_max` is at most 2^22).
+pub const TERM_SH_BASE: u32 = 1 << 31;
+
+/// `src` of a `cmd`/`done` taken from a terminal's hooks.
+pub const SRC_TERM: &str = "term";
+
+/// `term-shell` in the cast: a shell whose commands come from a terminal's hooks (§9.3),
+/// written before its first `cmd`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TermShell {
+    /// The `sh` of this shell's `cmd`/`done` markers ([`TERM_SH_BASE`] and up).
+    pub sh: u32,
+    /// `zsh`, `bash`, `fish`.
+    #[serde(default)]
+    pub shell: String,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub via: TermVia,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -811,6 +866,7 @@ pub enum CastMarker {
     Cmd(CmdRecord),
     Done(DoneRecord),
     Skip(Skip),
+    TermShell(TermShell),
     Pause(PauseInfo),
     Resume(ResumeInfo),
     Nested(NestedLink),
@@ -835,6 +891,7 @@ impl CastMarker {
             Self::Cmd(_) => "cmd",
             Self::Done(_) => "done",
             Self::Skip(_) => "skip",
+            Self::TermShell(_) => "term-shell",
             Self::Pause(_) => "pause",
             Self::Resume(_) => "resume",
             Self::Nested(_) => "nested",
@@ -869,6 +926,7 @@ impl CastMarker {
             "cmd" => Self::Cmd(from_obj(obj)?),
             "done" => Self::Done(from_obj(obj)?),
             "skip" => Self::Skip(from_obj(obj)?),
+            "term-shell" => Self::TermShell(from_obj(obj)?),
             "pause" => Self::Pause(from_obj(obj)?),
             "resume" => Self::Resume(from_obj(obj)?),
             "nested" => Self::Nested(from_obj(obj)?),
@@ -893,6 +951,7 @@ impl CastMarker {
             Self::Cmd(p) => to_obj(p),
             Self::Done(p) => to_obj(p),
             Self::Skip(p) => to_obj(p),
+            Self::TermShell(p) => to_obj(p),
             Self::Pause(p) => to_obj(p),
             Self::Resume(p) => to_obj(p),
             Self::Nested(p) => to_obj(p),

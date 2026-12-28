@@ -150,6 +150,7 @@ All paths below `/api` need a session (§4).
 | `GET /api/login`, `POST /api/login`, `POST /api/logout`, `GET /api/me` | | §4 |
 | `GET /api/status` | | `Status` |
 | `GET /api/sessions` | `SessionParams` | `SessionPage` |
+| `GET /api/hosts` | | `HostList` |
 | `GET /api/tree` | `TreeParams` | `Tree` |
 | `GET /api/sessions/{uuid}` | | `SessionDetail` |
 | `GET /api/sessions/{uuid}/commands` | | `CommandList` |
@@ -208,7 +209,12 @@ immutable`; everything else `no-cache`, with an `ETag`.
   forgotten session is 404.
 - `GET /api/sessions/{uuid}/commands` → `CommandList`: every command in `t_start` order
   (the chapters). `expanded` is `null` when equal to `typed`. `approx`/`confidence` mark
-  legacy boundaries.
+  legacy boundaries. `host` is `null` for a command on the session's host, else the host a
+  block terminal reported it from (PROTOCOL.md §9.4).
+- `GET /api/hosts` → `HostList`: every host name the `host` filter of `/api/search` can
+  match, by name: the hosts of the sessions, and the hosts of such commands (`remote:
+  true` when no session was recorded there). Forgotten sessions and commands name none.
+  The search bar's host field completes from it.
 
 ### 5.3 Tree
 `GET /api/tree` → host › tmux server › tmux session › window › pane › sessions, plus

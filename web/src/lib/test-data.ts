@@ -46,6 +46,7 @@ export function cmd(seq: number, t_start: number, over: Partial<Command> = {}): 
     pipestatus: [0],
     cwd: '/srv',
     user: 'alice',
+    host: null,
     typed: `cmd ${seq}`,
     expanded: null,
     typed_trunc: false,

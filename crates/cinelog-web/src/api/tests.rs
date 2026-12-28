@@ -295,6 +295,51 @@ async fn search_hits_name_their_tmux_window_and_pane() {
     );
 }
 
+/// A block terminal reported a command from a remote login: its host is a name to filter
+/// by, and the command carries it.
+#[tokio::test]
+async fn hosts_are_those_of_the_sessions_and_of_remote_logins() {
+    use super::testkit::{cmd, done};
+    let kit = Kit::new(8);
+    let mut c = Cast::new(kit.dir.path(), 9, 80, 24, &Meta::default());
+    c.m(1.0, &cmd(1, 100, 1, "ssh db1"));
+    c.m(
+        1.5,
+        r#"{"cl":1,"k":"term-shell","sh":2147483648,"shell":"bash","user":"root","host":"db1","via":"ssh"}"#,
+    );
+    c.m(
+        2.0,
+        r#"{"cl":1,"k":"cmd","seq":2,"sh":2147483648,"n":1,"typed":"uptime","cwd":"/srv","user":"root","host":"db1","src":"term"}"#,
+    );
+    c.o(2.1, "up 3 days\r\n");
+    c.m(2.2, &done(2, 2147483648, 1, 0));
+    c.m(4.0, &done(1, 100, 1, 0));
+    c.exit(5.0);
+    kit.index(&c.path, None);
+
+    let local = kit.json(&format!("/sessions/{}", uuid(9))).await["session"]["host"].clone();
+    assert_eq!(
+        kit.json("/hosts").await["hosts"],
+        json!([{"name": "db1", "remote": true}, {"name": local, "remote": false}])
+    );
+    let cmds = kit.json(&format!("/sessions/{}/commands", uuid(9))).await;
+    assert_eq!(cmds["commands"][0]["host"], Value::Null, "the session's host");
+    assert_eq!(cmds["commands"][1]["host"], "db1");
+    let hits = kit.json("/search?q=uptime&host=db1").await;
+    assert_eq!(hits["hits"].as_array().unwrap().len(), 1, "{hits}");
+    assert_eq!(hits["hits"][0]["host"], "db1");
+
+    // A forgotten command names no host any more, before and after the purge.
+    let (status, _) = kit
+        .post("/forget", &json!({"session_uuid": uuid(9), "cmd_seq": 2}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let only_local = json!([{"name": local, "remote": false}]);
+    assert_eq!(kit.json("/hosts").await["hosts"], only_local);
+    kit.purge();
+    assert_eq!(kit.json("/hosts").await["hosts"], only_local);
+}
+
 /// Find in a recording: `lines=true` gives every matching line its own hit, seeking to the
 /// moment that line was written rather than to the start of its chunk.
 #[tokio::test]

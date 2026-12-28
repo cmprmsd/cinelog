@@ -275,6 +275,82 @@ t_unit_leading_space_emits_skip_only() {
   _cl_opt[title]=0
 }
 
+t_unit_term_session_is_announced_once_per_id() {
+  typeset -g _cl_said_hello=1 _cl_term=
+  _cl_n=0 _cl_open=0
+  unset WARP_SESSION_ID
+  capture _cl_precmd
+  decode_markers $REPLY; kinds; eq "$REPLY" "" "no terminal, no term marker"
+  typeset -g WARP_SESSION_ID=1234567890123456789
+  capture _cl_precmd
+  decode_markers $REPLY; kinds; eq "$REPLY" term "term marker at the first prompt with an id"
+  eq "$(jget $markers[1] '[.v,.k,.sh]|map(tostring)|join(" ")')" "1 term $$" "v k sh"
+  # jq reads large integers as doubles: compare the text.
+  [[ $markers[1] == *'"session":1234567890123456789}' ]] || fail "session id as a JSON integer: $markers[1]"
+  capture _cl_precmd
+  decode_markers $REPLY; kinds; eq "$REPLY" "" "announced once"
+  WARP_SESSION_ID=77
+  capture _cl_precmd
+  decode_markers $REPLY; kinds; eq "$REPLY" term "a new id (the shell was bootstrapped again) is announced"
+  WARP_SESSION_ID='7; rm -rf /'
+  capture _cl_precmd
+  decode_markers $REPLY; kinds; eq "$REPLY" "" "not a number: ignored"
+  eq "$_cl_term" "" "and not kept"
+  unset WARP_SESSION_ID; _cl_term=
+}
+
+t_unit_term_session_has_no_osc_133_and_no_helper_commands() {
+  typeset -g _cl_said_hello=1 _cl_term=42 WARP_SESSION_ID=42
+  _cl_n=0 _cl_open=0
+  capture _cl_preexec 'ls' x 'ls'
+  [[ $REPLY == *'Begin ['* ]] || fail "Begin banner in a block terminal"
+  [[ $REPLY == *${E}\]133\;* ]] && fail "OSC 133 in a block terminal (preexec)"
+  decode_markers $REPLY; kinds; eq "$REPLY" cmd "the command is marked all the same"
+  capture _cl_precmd
+  [[ $REPLY == *'End   ['* ]] || fail "End banner in a block terminal"
+  [[ $REPLY == *${E}\]133\;* ]] && fail "OSC 133 in a block terminal (precmd)"
+  [[ $REPLY == *${E}\]7\;file://* ]] || fail "OSC 7 is still sent"
+  decode_markers $REPLY; kinds; eq "$REPLY" done "done"
+  local helper
+  for helper in " warp_run_generator_command 7 'git status'" "warp_run_generator_command_native_completions 6c73"; do
+    capture _cl_preexec $helper x $helper
+    eq "$REPLY" "" "the terminal's helper command leaves no trace: ${(q+)helper}"
+    eq $_cl_open 0 "and opens nothing"
+  done
+  eq $_cl_n 1 "n not incremented"
+  # Without a terminal session the same text is a command like any other.
+  _cl_term=; unset WARP_SESSION_ID
+  capture _cl_preexec 'warp_run_generator_command x' x 'warp_run_generator_command x'
+  decode_markers $REPLY; kinds; eq "$REPLY" cmd "only a terminal's helper is special"
+  [[ $REPLY == cmd ]] && capture _cl_precmd
+}
+
+# The terminal's preexec opens the block of a command and its precmd closes it: the Begin
+# line is printed after the one, the End line before the other.
+t_unit_term_session_orders_its_hooks_around_the_terminals() {
+  local -a preexec_functions precmd_functions
+  warp_preexec() { : }; warp_precmd() { : }
+  preexec_functions=(_cl_preexec other warp_preexec warp_title)
+  precmd_functions=(p9k warp_precmd _cl_precmd other)
+  typeset -g _cl_term=42 WARP_SESSION_ID=42
+  _cl_term_sync
+  eq "$preexec_functions" "other warp_preexec warp_title _cl_preexec" "preexec: after the terminal's"
+  eq "$precmd_functions" "_cl_precmd p9k warp_precmd other" "precmd: before the terminal's"
+  _cl_term_sync
+  eq "$preexec_functions" "other warp_preexec warp_title _cl_preexec" "stable"
+  # Not in a terminal session, and not without the terminal's hooks.
+  preexec_functions=(_cl_preexec warp_preexec)
+  _cl_term=; unset WARP_SESSION_ID
+  _cl_term_sync
+  eq "$preexec_functions" "_cl_preexec warp_preexec" "untouched outside a terminal session"
+  typeset -g _cl_term=42 WARP_SESSION_ID=42
+  preexec_functions=(_cl_preexec other) precmd_functions=(other _cl_precmd)
+  _cl_term_sync
+  eq "$preexec_functions $precmd_functions" "_cl_preexec other other _cl_precmd" "untouched without its hooks"
+  _cl_term=; unset WARP_SESSION_ID
+  unfunction warp_preexec warp_precmd
+}
+
 t_unit_done_marker_and_banner() {
   _cl_n=0 _cl_open=0
   typeset -g _cl_said_hello=1
@@ -535,6 +611,48 @@ t_session_fallback_does_not_loop() {
   [[ $REPLY == *'<0>'* ]] || fail "CINELOG_FAILED* unset"
   sp_run s 'zsh -i -c "print inner-ok"'
   [[ $REPLY == *inner-ok* ]] || fail "zsh -i -c inside works"
+  sp_stop s
+}
+
+# A block terminal sources .zshrc from its bootstrap script: no exec in the middle of it.
+t_session_terminal_bootstrap_is_not_interrupted() {
+  sp_start s -r 'WARP_SESSION_ID=42' "FAKE_CHECK=start personal terminal" || return
+  sp_expect s || { fail "no first prompt"; sp_stop s; return; }
+  sp_log s; argv0s
+  [[ $REPLY == *'rec --'$'\n'* || $REPLY == *'rec --' ]] && fail "exec'd the recorder inside a terminal bootstrap: ${(q+)REPLY}"
+  [[ $REPLY == 'rec --check'* ]] || fail "the tty was still checked: ${(q+)REPLY}"
+  local n=${#${(M)${(f)SP_BUF[s]}:#*'not recording: the terminal bootstraps this shell'*}}
+  eq $n 1 "one warning that names the reason"
+  sp_stop s
+
+  sp_start s -r 'WARP_SESSION_ID=42; WARP_IS_SSH=1' "FAKE_CHECK=start personal sshd" || return
+  sp_expect s || { fail "no first prompt (ssh)"; sp_stop s; return; }
+  [[ ${SP_BUF[s]} == *'not recording on this host'* ]] || fail "ssh wording"
+  sp_stop s
+
+  # Once the bootstrap is over (a later `source ~/.zshrc`, a nested shell that inherited
+  # the exported flag) the plugin starts the recorder as everywhere else.
+  sp_start s -r 'WARP_SESSION_ID=42; WARP_BOOTSTRAPPED=1' "FAKE_CHECK=start personal terminal" || return
+  sp_expect s || { fail "no first prompt (bootstrapped)"; sp_stop s; return; }
+  sp_log s; argv0s
+  [[ $REPLY == $'rec --check\nrec --'* ]] || fail "starts the recorder after the bootstrap: ${(q+)REPLY}"
+  sp_stop s
+}
+
+# The shell the terminal's recorder started: recorded, announced, no banners.
+t_session_terminal_started_recorder() {
+  sp_start s -n -r 'WARP_SESSION_ID=4242' || return
+  sp_expect s || { fail "no first prompt"; sp_stop s; return; }
+  sp_run s 'echo hi'
+  sp_run s " warp_run_generator_command 3 'true'"
+  decode_markers ${SP_BUF[s]}
+  kinds
+  eq "$REPLY" "hello term cmd done" "hello, the announcement, one command; the helper is none"
+  [[ $markers[2] == *'"session":4242}' ]] || fail "session id: $markers[2]"
+  [[ ${SP_BUF[s]} == *' Begin ['*' End   ['* ]] || fail "banners in a block terminal"
+  [[ ${SP_BUF[s]} == *' Begin ['*' Begin ['* ]] && fail "a banner for the terminal's helper command"
+  sp_log s; argv0s
+  [[ $REPLY == *'rec --check'* ]] && fail "the recorded shell asked for a recorder"
   sp_stop s
 }
 

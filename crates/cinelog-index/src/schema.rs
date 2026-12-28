@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{IndexError, Result};
 
-pub const INDEX_SCHEMA_VERSION: u32 = 4;
+pub const INDEX_SCHEMA_VERSION: u32 = 5;
 pub const META_SCHEMA_VERSION: u32 = 1;
 
 pub const INDEX_SCHEMA: &str = include_str!("schema.sql");
@@ -41,6 +41,10 @@ pub const INDEX_MIGRATIONS: &[Migration] = &[
     Migration {
         to: 4,
         sql: include_str!("migrations/index/0004_line_times.sql"),
+    },
+    Migration {
+        to: 5,
+        sql: include_str!("migrations/index/0005_command_host.sql"),
     },
 ];
 /// meta.db upgrades (none yet).
@@ -323,6 +327,7 @@ mod tests {
             (DbKind::Index, 1) => include_str!("migrations/index/v1.sql"),
             (DbKind::Index, 2) => include_str!("migrations/index/v2.sql"),
             (DbKind::Index, 3) => include_str!("migrations/index/v3.sql"),
+            (DbKind::Index, 4) => include_str!("migrations/index/v4.sql"),
             _ => panic!("add the released schema of {kind:?} v{version} under migrations/ for this test"),
         }
     }

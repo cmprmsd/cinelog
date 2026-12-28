@@ -60,10 +60,12 @@ pub(crate) struct SqliteSearcher {
 
 /// Columns of a command hit, in the order [`cmd_hit`] reads them.
 const CMD_COLS: &str = "c.id, c.ts_start, c.t_start, c.t_end, c.seq, c.exit, c.cwd, c.typed, c.expanded,
-    ifnull(c.user, s.user), c.approx, c.confidence, s.uuid, s.host";
+    ifnull(c.user, s.user), c.approx, c.confidence, s.uuid,
+    ifnull((SELECT h.host FROM command_hosts h WHERE h.command_id = c.id), s.host)";
 /// Columns of an output hit, in the order [`out_hit`] reads them, then `o.line_dt`
 /// ([`LINE_DT_COL`]).
-const OUT_COLS: &str = "o.id, o.ts, o.t, o.kind, s.uuid, s.host, ifnull(c.user, s.user), c.seq, c.exit, c.cwd,
+const OUT_COLS: &str = "o.id, o.ts, o.t, o.kind, s.uuid,
+    ifnull((SELECT h.host FROM command_hosts h WHERE h.command_id = c.id), s.host), ifnull(c.user, s.user), c.seq, c.exit, c.cwd,
     c.typed, c.approx, c.confidence, o.line_dt";
 /// Index of `o.line_dt` in [`OUT_COLS`]; `o.text` follows it where a query selects it.
 const LINE_DT_COL: usize = 13;
@@ -233,7 +235,14 @@ impl Cond {
                 "(instr(lower(c.typed), lower({p})) > 0 OR instr(lower(c.expanded), lower({p})) > 0)"
             ));
         }
-        for (col, v) in [("s.host", &f.host), ("s.uuid", &f.session), ("s.tmux_pane", &f.pane)] {
+        // A command a terminal reported from another host (PROTOCOL §9) is found under both.
+        if let Some(v) = &f.host {
+            let p = self.bind(v.clone());
+            self.push(format!(
+                "(s.host = {p} OR EXISTS (SELECT 1 FROM command_hosts h WHERE h.command_id = c.id AND h.host = {p}))"
+            ));
+        }
+        for (col, v) in [("s.uuid", &f.session), ("s.tmux_pane", &f.pane)] {
             if let Some(v) = v {
                 let p = self.bind(v.clone());
                 self.push(format!("{col} = {p}"));
@@ -417,7 +426,8 @@ fn out_hit(r: &Row<'_>) -> rusqlite::Result<SearchHit> {
 
 /// Columns of a full command row, in the order [`command_from_row`] reads them.
 const COMMAND_COLS: &str = "id, seq, parent_seq, depth, shell_pid, t_start, t_end, ts_start, ts_end, exit, pipestatus,
-    cwd, user, euid, typed, expanded, typed_trunc, approx, confidence, out_bytes, out_truncated";
+    cwd, user, euid, typed, expanded, typed_trunc, approx, confidence, out_bytes, out_truncated,
+    (SELECT h.host FROM command_hosts h WHERE h.command_id = commands.id)";
 
 fn command_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, Command)> {
     let pipestatus: Option<String> = r.get(10)?;
@@ -449,6 +459,7 @@ fn command_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, Command)> {
             confidence: r.get(18)?,
             out_bytes: u64_at(r, 19)?,
             out_truncated: r.get(20)?,
+            host: r.get(21)?,
         },
     ))
 }

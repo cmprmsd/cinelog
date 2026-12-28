@@ -114,6 +114,7 @@ fn command(seq: Seq, typed: &str, t: f64) -> Command {
         confidence: None,
         out_bytes: 0,
         out_truncated: false,
+        host: None,
     }
 }
 
@@ -483,6 +484,57 @@ fn filters() {
 }
 
 /// A TEAM root shell names the member; its commands run as root. `user` matches both.
+/// A command a terminal reported from a remote host is shown with that host and found
+/// under it as well as under the host of its session.
+#[test]
+fn a_remote_command_carries_its_own_host() {
+    let env = Env::new();
+    let mut w = env.writer();
+    let mut b = IndexBatch::new(session(&env, U1));
+    let mut remote = command(2, "uptime", 20.0);
+    remote.host = Some("db1".into());
+    remote.parent_seq = Some(1);
+    remote.depth = 1;
+    b.commands = vec![command(1, "ssh db1", 10.0), remote];
+    b.chunks = vec![chunk(Some(1), 10.5, "Last login"), chunk(Some(2), 20.5, "up 3 days")];
+    w.apply(&b).unwrap();
+    let r = env.reader();
+    let run = |host: &str, target| {
+        let mut q = SearchQuery::new(if target == SearchTarget::Output { "up 3" } else { "" });
+        q.target = target;
+        q.filters.host = Some(host.into());
+        let mut hits: Vec<(Option<Seq>, String)> = r
+            .search(&q)
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| (h.cmd_seq, h.host))
+            .collect();
+        hits.sort();
+        hits
+    };
+    assert_eq!(run("db1", SearchTarget::Commands), [(Some(2), "db1".to_owned())]);
+    assert_eq!(run("db1", SearchTarget::Output), [(Some(2), "db1".to_owned())]);
+    assert_eq!(
+        run("h1", SearchTarget::Commands),
+        [(Some(1), "h1".to_owned()), (Some(2), "db1".to_owned())],
+        "the session's host finds everything typed in it"
+    );
+    assert_eq!(run("nope", SearchTarget::Commands), []);
+    let hosts: Vec<Option<String>> = env
+        .raw()
+        .prepare("SELECT h.host FROM commands c LEFT JOIN command_hosts h ON h.command_id = c.id ORDER BY c.seq")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(hosts, [None, Some("db1".to_owned())]);
+    // Re-applying the batch (a live session is indexed again and again) keeps the host.
+    w.apply(&b).unwrap();
+    assert_eq!(run("db1", SearchTarget::Commands).len(), 1);
+}
+
 #[test]
 fn user_filter_matches_the_person_behind_a_root_shell() {
     let env = Env::new();

@@ -565,7 +565,7 @@ fn passes(f: &SearchFilters, s: &SessionMeta, ts: f64, cmd: Option<&Command>) ->
     (f.include_hidden || !s.hidden)
         && (eq(&f.user, cmd.and_then(|c| c.user.as_deref()).or(Some(&s.user))) || eq(&f.user, Some(person)))
         && f.command.as_deref().is_none_or(command)
-        && eq(&f.host, Some(&s.host))
+        && (eq(&f.host, Some(&s.host)) || eq(&f.host, cmd.and_then(|c| c.host.as_deref())))
         && eq(&f.session, Some(&s.uuid))
         && eq(&f.pane, s.tmux.pane.as_deref())
         && f.since.is_none_or(|v| ts >= v)
@@ -602,7 +602,7 @@ impl Searcher for MemIndex {
                         ts: c.ts_start,
                         t: c.t_start,
                         user: c.user.clone().unwrap_or_else(|| s.user.clone()),
-                        host: s.host.clone(),
+                        host: c.host.clone().unwrap_or_else(|| s.host.clone()),
                         exit: c.exit,
                         cwd: c.cwd.clone(),
                         typed: Some(c.typed.clone()),
@@ -638,7 +638,7 @@ impl Searcher for MemIndex {
                     ts: ch.ts,
                     t: ch.t,
                     user: cmd.and_then(|c| c.user.clone()).unwrap_or_else(|| s.user.clone()),
-                    host: s.host.clone(),
+                    host: cmd.and_then(|c| c.host.clone()).unwrap_or_else(|| s.host.clone()),
                     exit: cmd.and_then(|c| c.exit),
                     cwd: cmd.and_then(|c| c.cwd.clone()),
                     typed: cmd.map(|c| c.typed.clone()),
@@ -1413,6 +1413,7 @@ mod tests {
             confidence: None,
             out_bytes: 0,
             out_truncated: false,
+            host: None,
         }
     }
 

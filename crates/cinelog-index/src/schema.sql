@@ -101,6 +101,13 @@ CREATE TABLE commands(
 CREATE INDEX commands_ts ON commands(ts_start);
 CREATE INDEX commands_sess ON commands(session_id, t_start);
 
+-- Where a command ran when that is not the session's host (v5): a command on a remote host
+-- that a block terminal reported (PROTOCOL.md §9). No row: the session's host.
+CREATE TABLE command_hosts(
+  command_id INTEGER PRIMARY KEY REFERENCES commands ON DELETE CASCADE,
+  host TEXT NOT NULL);
+CREATE INDEX command_hosts_host ON command_hosts(host);
+
 -- Output chunks (~16 KB / 128 logical lines). command_id NULL: unattributed (`gap`) output.
 CREATE TABLE outputs(
   id INTEGER PRIMARY KEY,

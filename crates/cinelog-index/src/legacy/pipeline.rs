@@ -406,6 +406,7 @@ impl LegacyPipeline {
             confidence,
             out_bytes: out.bytes,
             out_truncated: out.truncated,
+            host: None,
         }
     }
 

@@ -69,6 +69,9 @@ pub struct RecordConfig {
     pub input_suppress: Vec<InputSuppress>,
     pub relays: Vec<String>,
     pub strip_markers: bool,
+    /// Read the shell hooks of block terminals (ZischT, Warp) in the recorded output:
+    /// commands of shells without the plugin (remote hosts), no bootstrap script in casts.
+    pub terminal_hooks: bool,
     /// `record` copies root/team content into the personal cast.
     pub nested: NestedMode,
     pub pause_on_multiplexer: Vec<String>,
@@ -104,6 +107,7 @@ impl Default for RecordConfig {
             .map(String::from)
             .to_vec(),
             strip_markers: true,
+            terminal_hooks: true,
             nested: NestedMode::Pause,
             pause_on_multiplexer: ["tmux: client", "screen", "zellij"].map(String::from).to_vec(),
             hidepid_fallback: HidepidFallback::Start,

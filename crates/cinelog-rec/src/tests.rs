@@ -199,6 +199,7 @@ fn start(script: &str, opts: Opts) -> Running {
     let mut session = template();
     session.uuid = "test-session".into();
     let launch = Launch {
+        banners: false,
         child,
         master: inner.master,
         slave: inner.slave,

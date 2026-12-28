@@ -71,6 +71,8 @@ pub(crate) struct SessionRow {
 }
 
 /// Columns of [`session_from_row`].
+/// The host a block terminal reported a command from (`commands` is the table in scope).
+const COMMAND_HOST: &str = "(SELECT h.host FROM command_hosts h WHERE h.command_id = commands.id)";
 const SESSION_COLS: &str = "s.id, s.uuid, s.host, s.scope, s.user, s.euid, s.sudo_user, s.claimed_user, s.attribution,
     s.login_via, s.tty, s.holder_comm, s.tmux_server, s.tmux_session_id, s.tmux_session, s.tmux_window,
     s.tmux_window_name, s.tmux_pane, s.parent_uuid, s.cast_path, s.parts, s.compressed, s.cast_bytes, s.started_at,
@@ -337,6 +339,39 @@ impl IndexDb {
     }
 
     /// Direct children (`parent_uuid = uuid`), oldest first.
+    /// Every host name: of the sessions outside `forgotten`, and of the commands a block
+    /// terminal reported from another host in the sessions outside `touched` (`true`: the
+    /// name is known from such commands only). By name.
+    pub fn hosts(&self, forgotten: &[String], touched: &[String]) -> DbResult<Vec<(String, bool)>> {
+        let mut binds: Vec<Value> = vec![Value::Text(TOMBSTONE.into())];
+        let mut not_in = |uuids: &[String]| {
+            if uuids.is_empty() {
+                return String::new();
+            }
+            let list: Vec<String> = uuids
+                .iter()
+                .map(|u| {
+                    binds.push(Value::Text(u.clone()));
+                    format!("?{}", binds.len())
+                })
+                .collect();
+            format!(" AND s.uuid NOT IN ({})", list.join(", "))
+        };
+        let (forgotten, touched) = (not_in(forgotten), not_in(touched));
+        let sql = format!(
+            "SELECT host, min(remote) FROM (
+                 SELECT s.host AS host, 0 AS remote FROM sessions s WHERE s.attribution IS NOT ?1{forgotten}
+                 UNION ALL
+                 SELECT h.host, 1 FROM command_hosts h
+                   JOIN commands c ON c.id = h.command_id JOIN sessions s ON s.id = c.session_id
+                  WHERE s.attribution IS NOT ?1{touched})
+              WHERE host <> '' GROUP BY host ORDER BY host"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(binds), |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn children(&self, uuid: &str) -> DbResult<Vec<SessionRow>> {
         let sql = format!(
             "SELECT {SESSION_COLS} FROM sessions s WHERE s.parent_uuid = ?1 AND s.attribution IS NOT ?2
@@ -503,11 +538,11 @@ impl IndexDb {
     }
 
     pub fn commands(&self, session_id: i64) -> DbResult<Vec<im::Command>> {
-        let mut st = self.conn.prepare_cached(
+        let mut st = self.conn.prepare_cached(&format!(
             "SELECT seq, parent_seq, depth, shell_pid, t_start, t_end, ts_start, ts_end, exit, pipestatus, cwd, user,
-                    euid, typed, expanded, typed_trunc, approx, confidence, out_bytes, out_truncated
-             FROM commands WHERE session_id = ?1 ORDER BY t_start, id",
-        )?;
+                    euid, typed, expanded, typed_trunc, approx, confidence, out_bytes, out_truncated, {COMMAND_HOST}
+             FROM commands WHERE session_id = ?1 ORDER BY t_start, id"
+        ))?;
         let rows = st.query_map([session_id], command_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -515,11 +550,12 @@ impl IndexDb {
     pub fn command(&self, session_id: i64, seq: u64) -> DbResult<Option<im::Command>> {
         Ok(self
             .conn
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT seq, parent_seq, depth, shell_pid, t_start, t_end, ts_start, ts_end, exit, pipestatus, cwd,
-                        user, euid, typed, expanded, typed_trunc, approx, confidence, out_bytes, out_truncated
-                 FROM commands WHERE session_id = ?1 AND seq = ?2",
-            )?
+                        user, euid, typed, expanded, typed_trunc, approx, confidence, out_bytes, out_truncated,
+                        {COMMAND_HOST}
+                 FROM commands WHERE session_id = ?1 AND seq = ?2"
+            ))?
             .query_row(params![session_id, i64_of(seq)], command_from_row)
             .optional()?)
     }
@@ -622,6 +658,7 @@ fn command_from_row(r: &Row<'_>) -> rusqlite::Result<im::Command> {
         confidence: r.get(17)?,
         out_bytes: u64_at(r, 18)?,
         out_truncated: r.get(19)?,
+        host: r.get(20)?,
     })
 }
 
@@ -917,6 +954,7 @@ mod tests {
             confidence: None,
             out_bytes: 0,
             out_truncated: false,
+            host: None,
         };
         assert!(!set.session(u));
         assert!(set.command(u, &cmd(2, 0.0, Some(1.0))));

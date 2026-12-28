@@ -386,6 +386,7 @@ pub(crate) fn prepare(req: &RecRequest) -> Result<(Launch, PathBuf), Fallback> {
     let autostart =
         (scope == Scope::Personal && cfg.server.autostart != Autostart::Off).then(crate::autostart::self_exe);
     let launch = Launch {
+        banners: cfg.shell.banners,
         child,
         master: pair.master,
         slave: pair.slave,

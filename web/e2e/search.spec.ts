@@ -57,6 +57,20 @@ test.describe('search', () => {
     await expect(count).toHaveText(/^\d+\+? hits$/);
   });
 
+  test('the host filter offers the known hosts', async ({ page }) => {
+    await search(page, 'e');
+    await page.getByRole('button', { name: 'Filters' }).click();
+    const host = page.getByTestId('search-host-input');
+    await expect(host).toHaveAttribute('list', 'search-host-list');
+    // The names come from the server (`GET /api/hosts`).
+    await expect(page.locator(`#search-host-list option[value="${FIX.host}"]`)).toHaveCount(1);
+    await host.fill(FIX.host);
+    await host.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`host=${FIX.host}`));
+    await expect(page.getByRole('list', { name: 'Active filters' })).toContainText(`host: ${FIX.host}`);
+    await expect(page.getByTestId('results').getByRole('listitem').first()).toContainText(`@${FIX.host}`);
+  });
+
   test('filters by command; the list beside the player resizes', async ({ page }) => {
     await search(page, 'haystack', 'out');
     const rows = page.getByTestId('results').getByRole('listitem');

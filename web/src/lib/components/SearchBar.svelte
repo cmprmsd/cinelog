@@ -19,6 +19,7 @@
     type SearchState,
   } from '../filters';
   import { fmtTs } from '../format';
+  import { knownHosts } from '../hosts.svelte';
   import { prefs } from '../prefs.svelte';
   import { router } from '../router.svelte';
 
@@ -48,6 +49,11 @@
 
   $effect(() => {
     if (filtersOpen || cur.tags.length) void knownTags.load();
+  });
+
+  // The names the host filter offers; fresh each time the filters open.
+  $effect(() => {
+    if (filtersOpen) void knownHosts.load(true);
   });
 
   export function focus(): void {
@@ -181,7 +187,23 @@
       <label title="The user a command ran as, or the person behind the shell (the member a team root shell belongs to)"
         >user <input type="text" value={cur.user} onchange={(e) => update({ user: e.currentTarget.value.trim() })} /></label
       >
-      <label>host <input type="text" value={cur.host} onchange={(e) => update({ host: e.currentTarget.value.trim() })} /></label>
+      <label title="The host of the session, or the remote host a command ran on (a login from a block terminal)"
+        >host <input
+          type="text"
+          list="search-host-list"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          value={cur.host}
+          onchange={(e) => update({ host: e.currentTarget.value.trim() })}
+          data-testid="search-host-input"
+        /></label
+      >
+      <datalist id="search-host-list">
+        {#each knownHosts.list as h (h.name)}
+          <option value={h.name}>{h.remote ? 'remote login' : ''}</option>
+        {/each}
+      </datalist>
       <label
         >date
         <select value={cur.date} onchange={(e) => setDate(e.currentTarget.value as DatePreset)}>
