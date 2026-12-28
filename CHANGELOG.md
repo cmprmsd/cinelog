@@ -2,7 +2,7 @@
 
 What changed in each release of cinelog. The GitHub release of a version shows its section, followed by the list of commits.
 
-## Unreleased
+## 1.3.0 — 2026-12-28
 
 Works inside ZischT, and records the commands typed on remote hosts there.
 
@@ -25,6 +25,10 @@ Works inside ZischT, and records the commands typed on remote hosts there.
 
 - Protocol 1, additive: wire kind `term` (a shell a block terminal bootstrapped announces its session id) and cast marker `term-shell`. Older recorders ignore `term`; older readers keep `term-shell` raw.
 - `index.db` moves to schema version 5 with the table `command_hosts` (the host of a command that ran elsewhere than its session). It is migrated on the first start; a binary older than this one then opens the database read-only.
+
+### Upgrade
+
+`zimfw update` fetches and verifies the new binary. With a team install, also run `sudo ~/.zim/modules/cinelog/bin/cinelog install --team --upgrade` to update the root-owned copy and restart the team server; update every binary that shares a database. Recording inside ZischT needs ZischT 0.8.0 or newer, which starts the recorder itself. Shells that are open during the update keep their old recorder until they are closed.
 
 ## 1.2.1 — 2026-12-01
 
