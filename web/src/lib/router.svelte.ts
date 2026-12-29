@@ -7,6 +7,19 @@ class Router {
   search = $state(globalThis.location?.search ?? '');
   query = $derived(new URLSearchParams(this.search));
 
+  /**
+   * The path the page was opened with (a link from outside: the MOTD, `cinelog link`, a
+   * chat), until the first view asks for it.
+   */
+  private entry: string | null = globalThis.location?.pathname ?? null;
+
+  /** Whether `path` is the address the page was opened with. Answers yes at most once. */
+  takeEntry(path: string): boolean {
+    const entered = this.entry === path;
+    this.entry = null;
+    return entered;
+  }
+
   constructor() {
     globalThis.addEventListener?.('popstate', () => this.sync());
   }

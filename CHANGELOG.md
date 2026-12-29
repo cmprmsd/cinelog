@@ -2,6 +2,20 @@
 
 What changed in each release of cinelog. The GitHub release of a version shows its section, followed by the list of commits.
 
+## Unreleased
+
+Cleaner keystrokes from block terminals, and links that open the live view.
+
+### Block terminals (ZischT, Warp)
+
+- **The keystrokes of a session in ZischT are the command lines.** ZischT has its own line editor and sends each command to the shell as a paste, wrapped in control bytes of its own, and asks the shell for its input buffer in between. All of that was recorded as typed input, so the keys overlay showed tiles like `␐␛[200~ls␛[201~` and `Esci` for every command, most visibly for the commands its agent runs. The recorder now writes one input event per command, holding the command line, and none of the terminal's own traffic. Keys typed into a running program (an editor, a pager) are recorded as before. See [PROTOCOL.md §9.2](https://github.com/cmprmsd/cinelog/blob/main/docs/PROTOCOL.md).
+- **The terminal's setup script no longer shows at the start of a recording.** The recorder holds the first moments of a recording back until it knows whether a block terminal is setting the shell up, and drops what the terminal typed for that. A resize of the window in those moments released them early, and the script (`unsetopt ZLE; WARP_SESSION_ID=…`) was recorded as input and output. A resize now waits in line.
+
+### Web UI
+
+- **A link to a running session opens its live view.** The address the MOTD and `cinelog link` print is the session's permanent one (`/s/<uuid>`). Opened from outside while the session is still being recorded, it now shows the live view, which has "Open recording"; a link to a command or a position (`?cmd=`, `?t=`) opens the recording as before, and so does every link inside the UI.
+- **A pasted line shows as its text in the keys overlay**, also in recordings made before this release, instead of the paste markers around it.
+
 ## 1.3.1 — 2026-12-28
 
 Works inside ZischT, and records the commands typed on remote hosts there.

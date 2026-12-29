@@ -576,7 +576,17 @@ turns all of §9 off; the sequences are then recorded as output.
   itself the terminal types before any hook exists: the recorder therefore holds the first
   3 s or 64 KiB of a recording back, drops them when an `InitShell` arrives, and writes
   them with their own timestamps when anything else comes first (a marker of the session,
-  another hook, a resize, the end).
+  another hook, the end). A resize in that time is written in either case, in its place.
+- **Input at a prompt.** The terminal has its own line editor: while a shell it reports
+  waits at its prompt (after a `Precmd`, until the next `Preexec` or `InitShell`), nothing
+  the user types reaches the shell. What does reach it is the terminal's own traffic: the
+  byte that empties the shell's editor (`0x10`), the request for the shell's input buffer
+  (`ESC i`), its helper commands, and the command line it submits, as a bracketed paste.
+  None of it is written as `i` events. When a command the user ran starts (`Preexec`, not
+  a helper command, not a line that starts with a space), one `i` event holds its command
+  line and a CR: the line the terminal submitted, for zsh else the line the shell
+  reports. The rules of `record.input` (off, paused) apply to it. While a command runs,
+  keys go to the program and are recorded as they arrive.
 
 ### 9.3 Shells that mark their own commands
 

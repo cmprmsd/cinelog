@@ -44,5 +44,9 @@ describe('format', () => {
     expect(keyLabel('\x1b[A')).toBe('↑');
     expect(keyLabel('a')).toBe('a');
     expect(keyLabel('\x1bOP')).toBe('EscOP');
+    // A pasted command line, as a block terminal submits it.
+    expect(keyLabel('\x10\x1b[200~ls -la /tmp\x1b[201~\n')).toBe('ls -la /tmp ⏎');
+    expect(keyLabel('\x1b[200~two\nlines\x1b[201~')).toBe('two ⏎ lines');
+    expect(keyLabel('\x1b[200~unfinished')).toBe('Esc[200~unfinished');
   });
 });

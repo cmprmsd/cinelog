@@ -271,15 +271,30 @@ test.describe('live view', () => {
     await expect(term(page)).toContainText('up 4 days');
   });
 
-  test('l switches between the recording and the live view', async ({ page }) => {
+  test('a link from outside to a running session opens its live view', async ({ page }) => {
     await page.goto(`/s/${FIX.live}`);
+    await expect(page).toHaveURL(new RegExp(`/live/${FIX.live}$`));
+    await expect(badge(page)).toHaveText('LIVE');
+    // The recording is one click away and stays open.
+    await page.getByTestId('open-recording').click();
+    await expect(page).toHaveURL(new RegExp(`/s/${FIX.live}$`));
+    await expect(page.getByTestId('watch-live')).toBeVisible();
+    // A link to a position in the recording is a link to the recording.
+    await page.goto(`/s/${FIX.live}?t=1`);
+    await expect(page.getByTestId('watch-live')).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/s/${FIX.live}\\?t=1$`));
+  });
+
+  test('l switches between the recording and the live view', async ({ page }) => {
+    await page.goto(`/live/${FIX.live}`);
+    await expect(badge(page)).toHaveText('LIVE');
+    await page.locator('body').click({ position: { x: 1, y: 1 } });
+    await page.keyboard.press('l');
+    await expect(page).toHaveURL(new RegExp(`/s/${FIX.live}$`));
     await expect(page.getByTestId('watch-live')).toBeVisible();
     await page.locator('body').click({ position: { x: 1, y: 1 } });
     await page.keyboard.press('l');
     await expect(page).toHaveURL(new RegExp(`/live/${FIX.live}$`));
     await expect(badge(page)).toHaveText('LIVE');
-    await page.locator('body').click({ position: { x: 1, y: 1 } });
-    await page.keyboard.press('l');
-    await expect(page).toHaveURL(new RegExp(`/s/${FIX.live}$`));
   });
 });

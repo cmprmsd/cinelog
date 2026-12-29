@@ -62,6 +62,9 @@ pub(crate) enum TermEvent {
     Done(Done),
     /// A command whose line starts with a space: hidden, as the plugin hides it (§2.1).
     Skip(Skip),
+    /// The command line the terminal submitted for the command that starts now: the
+    /// input to record for it (see [`TermSessions::at_prompt`]).
+    Typed(String),
 }
 
 #[derive(Debug)]
@@ -72,6 +75,8 @@ pub(crate) struct TermSessions {
     /// What was typed since the last [`SUBMIT_START`]: the command line the terminal
     /// submitted, if a `Preexec` follows before the next prompt.
     submit: Option<Vec<u8>>,
+    /// The innermost shell the terminal reports is at its prompt.
+    at_prompt: bool,
 }
 
 impl Default for TermSessions {
@@ -81,6 +86,7 @@ impl Default for TermSessions {
             announced_ssh: Vec::new(),
             next_sh: TERM_SH_BASE,
             submit: None,
+            at_prompt: false,
         }
     }
 }
@@ -129,9 +135,25 @@ impl TermSessions {
         }
     }
 
+    /// Whether a shell of the terminal waits at its prompt. The terminal has its own line
+    /// editor: nothing the user types reaches the shell then. What does reach it is the
+    /// terminal's doing: the byte that empties the shell's editor, its request for the
+    /// shell's input buffer, the lines of its helper commands, and the command line it
+    /// submits. None of that is a keystroke, so it is not recorded as typed; the line of
+    /// a command the user ran is recorded when the command starts ([`TermEvent::Typed`]).
+    /// While a command runs, keys go to the program and are recorded as they come.
+    pub(crate) fn at_prompt(&self) -> bool {
+        self.at_prompt
+    }
+
     /// One hook at boottime `t`. `owner`: the innermost open command of the recording.
     pub(crate) fn on_hook(&mut self, t: u64, hook: TermHook, owner: Option<CmdKey>) -> Vec<TermEvent> {
         let mut out = Vec::new();
+        match hook {
+            TermHook::Precmd { .. } => self.at_prompt = true,
+            TermHook::Preexec { .. } | TermHook::InitShell { .. } => self.at_prompt = false,
+            _ => {}
+        }
         // A submitted line belongs to the `Preexec` that follows it at once; a prompt or a
         // new shell in between means it was something else.
         let submitted = match hook {
@@ -173,10 +195,19 @@ impl TermSessions {
             TermHook::Preexec { session, command } => {
                 let Some(s) = self.find(session) else { return out };
                 s.paste = None;
+                let helper = is_term_helper_command(&command);
+                // zsh reports the line as typed, also when the terminal's submission
+                // could not be read.
+                let line = submitted
+                    .clone()
+                    .or_else(|| (s.shell == "zsh").then(|| command.clone()));
+                if let Some(line) = line.filter(|line| !helper && !line.starts_with(' ')) {
+                    out.push(TermEvent::Typed(line));
+                }
                 if s.native {
                     return out;
                 }
-                if is_term_helper_command(&command) {
+                if helper {
                     s.helper = true;
                     return out;
                 }
@@ -382,8 +413,69 @@ mod tests {
                 TermEvent::Cmd(c) => format!("cmd:{}:{}:{}:{}", c.sh - TERM_SH_BASE, c.n, c.typed, c.cwd),
                 TermEvent::Done(d) => format!("done:{}:{}:{}", d.sh - TERM_SH_BASE, d.n, d.exit),
                 TermEvent::Skip(k) => format!("skip:{}", k.sh - TERM_SH_BASE),
+                TermEvent::Typed(_) => String::new(),
+            })
+            .filter(|kind| !kind.is_empty())
+            .collect()
+    }
+
+    /// The events without the input to record.
+    fn marks(ev: Vec<TermEvent>) -> Vec<TermEvent> {
+        ev.into_iter().filter(|e| !matches!(e, TermEvent::Typed(_))).collect()
+    }
+
+    fn typed(ev: &[TermEvent]) -> Vec<&str> {
+        ev.iter()
+            .filter_map(|e| match e {
+                TermEvent::Typed(line) => Some(line.as_str()),
+                _ => None,
             })
             .collect()
+    }
+
+    /// At a prompt the terminal's own traffic reaches the shell, not the user's keys: the
+    /// recorded input is the line of each command the user ran.
+    #[test]
+    fn the_input_of_a_command_is_the_line_the_terminal_submitted() {
+        let mut t = TermSessions::default();
+        assert!(!t.at_prompt(), "no block terminal: input is recorded as it comes");
+        t.on_hook(0, bash(9, "db1"), None);
+        assert!(!t.at_prompt(), "the bootstrap window has its own rule");
+        t.on_hook(1, precmd(9, "/"), None);
+        assert!(t.at_prompt());
+
+        // bash: the submitted line, not the first simple command bash reports.
+        t.on_typed(b"\x1bi");
+        t.on_typed(b"\x10\x1b[200~cd /tmp && make\x1b[201~\n");
+        let ev = t.on_hook(2, preexec(9, "cd /tmp"), None);
+        assert_eq!(typed(&ev), ["cd /tmp && make"]);
+        assert!(!t.at_prompt(), "a command runs: keys go to it");
+        t.on_hook(3, finished(9, 0), None);
+        assert!(!t.at_prompt());
+        t.on_hook(3, precmd(9, "/tmp"), None);
+        assert!(t.at_prompt());
+
+        // A hidden line and the terminal's helper commands are nobody's keystrokes.
+        t.on_typed(b"\x10\x1b[200~ export TOKEN=x\x1b[201~\n");
+        assert!(typed(&t.on_hook(4, preexec(9, "export TOKEN=x"), None)).is_empty());
+        t.on_hook(5, precmd(9, "/tmp"), None);
+        let helper = "warp_run_generator_command 1 'ls'";
+        assert!(is_term_helper_command(helper));
+        t.on_typed(format!("\x10{helper}\n").as_bytes());
+        assert!(typed(&t.on_hook(6, preexec(9, helper), None)).is_empty());
+        t.on_hook(7, precmd(9, "/tmp"), None);
+
+        // bash without a readable submission: nothing is made up.
+        assert!(typed(&t.on_hook(8, preexec(9, "ls"), None)).is_empty());
+
+        // zsh reports its line itself; a shell with the plugin gets the input too.
+        let mut t = TermSessions::default();
+        t.on_hook(0, init(7, "here", false), None);
+        t.on_native(7);
+        t.on_hook(1, precmd(7, "/"), None);
+        let ev = t.on_hook(2, preexec(7, "git status"), None);
+        assert_eq!(typed(&ev), ["git status"]);
+        assert!(kinds(&ev).is_empty(), "its commands are the plugin's");
     }
 
     #[test]
@@ -408,7 +500,7 @@ mod tests {
             "the precmd of the bootstrap"
         );
         assert!(t.on_hook(2, precmd(99, "/home/alice"), owner).is_empty());
-        let ev = t.on_hook(3, preexec(99, "systemctl status app"), owner);
+        let ev = marks(t.on_hook(3, preexec(99, "systemctl status app"), owner));
         assert_eq!(
             kinds(&ev),
             ["shell:alice@db1:Ssh", "cmd:0:1:systemctl status app:/home/alice"]
@@ -426,7 +518,7 @@ mod tests {
         let mut t = TermSessions::default();
         t.on_hook(0, init(5, "box", false), None);
         t.on_native(5);
-        assert!(t.on_hook(1, preexec(5, "ls"), None).is_empty());
+        assert!(marks(t.on_hook(1, preexec(5, "ls"), None)).is_empty());
         assert!(t.on_hook(2, finished(5, 0), None).is_empty());
         // Announced before any hook of that session was seen.
         t.on_native(6);
@@ -540,7 +632,7 @@ mod tests {
         );
         assert!(t.on_hook(2, finished(9, 0), None).is_empty());
         // The next command is the shell's first.
-        let ev = t.on_hook(3, preexec(9, "ls"), None);
+        let ev = marks(t.on_hook(3, preexec(9, "ls"), None));
         assert!(
             matches!(&ev[..], [TermEvent::Shell(_), TermEvent::Cmd(c)] if c.n == 1),
             "{ev:?}"
@@ -606,7 +698,7 @@ mod tests {
     fn overlong_commands_are_cut() {
         let mut t = TermSessions::default();
         t.on_hook(0, init(5, "a", false), None);
-        let ev = t.on_hook(1, preexec(5, &"x".repeat(100_000)), None);
+        let ev = marks(t.on_hook(1, preexec(5, &"x".repeat(100_000)), None));
         let TermEvent::Cmd(c) = &ev[1] else { panic!() };
         assert!(c.trunc && c.typed.len() <= cinelog_proto::MAX_COMMAND_TEXT);
     }

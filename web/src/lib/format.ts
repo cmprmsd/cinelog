@@ -75,8 +75,23 @@ export function oneLine(text: string): string {
   });
 }
 
-/** One keystroke from the player's `input` event, as a short visible label. */
+const PASTE_START = '\x1b[200~';
+const PASTE_END = '\x1b[201~';
+
+/**
+ * One keystroke from the player's `input` event, as a short visible label. A bracketed
+ * paste shows as its text (a block terminal pastes every command line, after the control
+ * byte that empties the shell's editor).
+ */
 export function keyLabel(data: string): string {
+  const start = data.indexOf(PASTE_START);
+  const end = data.indexOf(PASTE_END, start + PASTE_START.length);
+  if (start !== -1 && end !== -1) {
+    const head = data.slice(0, start);
+    const before = head.startsWith('\x10') ? head.slice(1) : head;
+    const pasted = data.slice(start + PASTE_START.length, end);
+    return oneLine(before + pasted + data.slice(end + PASTE_END.length)).trim();
+  }
   switch (data) {
     case '\r':
     case '\n':

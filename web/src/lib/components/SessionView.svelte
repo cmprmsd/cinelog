@@ -90,6 +90,13 @@
     loadError = null;
     retryNotFound(() => Promise.all([api.session(id, ctl.signal), api.commands(id, ctl.signal)]), ctl.signal).then(
       ([d, c]) => {
+        // A link from outside to a session that is still running, without a position in
+        // it, means "show me that terminal": the live view, which links back here.
+        const entered = router.path === sessionHref(id) && router.takeEntry(router.path);
+        if (entered && d.session.state === 'live' && router.search === '') {
+          router.goto(liveHref(id), { replace: true });
+          return;
+        }
         detail = d;
         commands = c.commands;
       },

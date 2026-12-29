@@ -58,9 +58,18 @@ pub(crate) struct HostPlan {
 /// bootstrap the shell: what it types to ask for the bootstrap, and the echo, is dropped.
 #[derive(Debug)]
 struct Preamble {
-    held: Vec<(u64, Payload)>,
+    held: Vec<(u64, Held)>,
     bytes: usize,
     deadline: u64,
+}
+
+#[derive(Debug)]
+enum Held {
+    /// `o`/`i` data: dropped when the terminal bootstraps the shell.
+    Data(Payload),
+    /// A resize or a marker that does not come from the shell: says nothing about a
+    /// bootstrap, keeps its place, and is written either way.
+    Kept(Payload),
 }
 
 /// Process-tree access needed while handling markers.
@@ -318,7 +327,7 @@ impl Control {
             Payload::Output(d) | Payload::Input(d) => d.len(),
             _ => 0,
         };
-        p.held.push((t, payload));
+        p.held.push((t, Held::Data(payload)));
         if p.bytes > PREAMBLE_BYTES || t >= p.deadline {
             self.end_preamble();
         }
@@ -327,10 +336,33 @@ impl Control {
     /// The held start of the recording is ordinary content: write it.
     fn end_preamble(&mut self) {
         if let Some(p) = self.preamble.take() {
-            for (t, payload) in p.held {
-                self.tx.data(t, payload);
+            self.write_held(p.held, true);
+        }
+    }
+
+    fn write_held(&mut self, held: Vec<(u64, Held)>, data: bool) {
+        for (t, h) in held {
+            match h {
+                Held::Data(payload) if data => {
+                    self.tx.data(t, payload);
+                }
+                Held::Data(_) => {}
+                Held::Kept(payload) => self.tx.always(t, payload),
             }
         }
+    }
+
+    /// A resize, while the start is held: after the events before it.
+    fn always(&mut self, t: u64, payload: Payload) {
+        match &mut self.preamble {
+            Some(p) => p.held.push((t, Held::Kept(payload))),
+            None => self.tx.always(t, payload),
+        }
+    }
+
+    /// A marker that says nothing about the shell, while the start is held.
+    fn neutral_marker(&mut self, t: u64, m: CastMarker) {
+        self.always(t, Payload::Marker(Box::new(m)));
     }
 
     /// `at`: where the hook stood in the output.
@@ -339,7 +371,9 @@ impl Control {
             // The terminal asked the fresh shell for its bootstrap: what it typed for
             // that, and the shell's first prompt, is no content.
             TermHook::InitShell { .. } => {
-                self.preamble = None;
+                if let Some(p) = self.preamble.take() {
+                    self.write_held(p.held, false);
+                }
                 self.term_seen = true;
             }
             _ => self.end_preamble(),
@@ -364,6 +398,13 @@ impl Control {
                     self.term_banner(t, "Begin", at.end);
                 }
                 TermEvent::Skip(skip) => self.record_marker(t, CastMarker::Skip(skip)),
+                TermEvent::Typed(line) => {
+                    let rules = &self.cfg.input;
+                    let suppressed = !rules.enabled || (rules.paused && self.pause.is_paused());
+                    if !suppressed && !self.degraded() {
+                        self.data(t, Payload::Input(format!("{line}\r").into_bytes()));
+                    }
+                }
                 TermEvent::Done(done) => {
                     // And ends the block with this hook: the line is the block's last.
                     self.term_banner(t, "End  ", at.start);
@@ -556,8 +597,9 @@ impl Control {
         let rec = input::recordable(&self.cfg.input, ctx, &mut self.gate, data);
         if !rec.is_empty() && !self.degraded() {
             let t = self.now();
-            // The terminal typing its bootstrap script is no keystroke of the user.
-            if !self.term.pasting(t) {
+            // The terminal typing its bootstrap script is no keystroke of the user, nor
+            // is what it sends to a shell at its prompt.
+            if !self.term.pasting(t) && !self.term.at_prompt() {
                 self.data(t, Payload::Input(rec.into_owned()));
             }
         }
@@ -596,14 +638,12 @@ impl Control {
     pub(crate) fn on_resize(&mut self, cols: u16, rows: u16) {
         self.cols = cols;
         let t = self.now();
-        self.end_preamble();
-        self.tx.always(t, Payload::Resize { cols, rows });
+        self.always(t, Payload::Resize { cols, rows });
     }
 
     pub(crate) fn on_clock(&mut self, c: ClockSync) {
         let t = self.now();
-        self.end_preamble();
-        self.tx.marker(t, CastMarker::Clock(c));
+        self.neutral_marker(t, CastMarker::Clock(c));
     }
 
     /// tmux context; written at start and on change, never while paused (retried later).
@@ -613,8 +653,7 @@ impl Control {
         }
         let t = self.now();
         self.last_ctx = Some(ctx.clone());
-        self.end_preamble();
-        self.tx.marker(t, CastMarker::Ctx(ctx));
+        self.neutral_marker(t, CastMarker::Ctx(ctx));
     }
 
     /// Counters of the marker scanner, reported by the output thread.
@@ -1162,7 +1201,35 @@ pub(crate) mod tests {
         c.on_output(&out, &[]);
         session(&mut c, &done(4242, 1));
         c.on_output(&finished(7, 0), &[]);
-        assert_eq!(drain(&rx), ["i:ls\r", "cmd#1:ls", "o:file\r\n", "done#Some(1)"]);
+        // At the prompt the line reaches the shell from the terminal: it is recorded as
+        // the command's input when the terminal reports the command.
+        assert_eq!(drain(&rx), ["cmd#1:ls", "i:ls\r", "o:file\r\n", "done#Some(1)"]);
+    }
+
+    /// The window settles while the shell starts: a resize between the terminal's typing
+    /// and its first hook does not make the typed script content.
+    #[test]
+    fn a_resize_before_the_first_hook_does_not_record_the_bootstrap() {
+        let (mut c, rx, _) = hooked();
+        c.on_input(b" unsetopt ZLE; WARP_SESSION_ID=7\r", TermFlags::UNKNOWN, false);
+        c.on_output(b" unsetopt ZLE; WARP_SESSION_ID=7\r\n", &[]);
+        c.on_resize(120, 40);
+        c.on_output(b"box% unsetopt ZLE; WARP_SESSION_ID=7\r\n", &[]);
+        assert_eq!(drain(&rx), [""; 0]);
+        c.on_output(&init_shell(7, "box"), &[]);
+        let mut first_prompt = finished(7, 0);
+        first_prompt.extend(precmd(7, "/home/alice"));
+        first_prompt.extend(b"motd\r\n");
+        c.on_output(&first_prompt, &[]);
+        assert_eq!(drain(&rx), ["r:120x40", "o:motd\r\n"]);
+
+        // Without a terminal the resize keeps its place among the held events.
+        let (mut c, rx, _) = hooked();
+        c.on_output(b"a", &[]);
+        c.on_resize(120, 40);
+        c.on_output(b"b", &[]);
+        session(&mut c, &cmd(4242, 1, "ls"));
+        assert_eq!(drain(&rx), ["o:a", "r:120x40", "o:b", "cmd#1:ls"]);
     }
 
     /// `ssh db1` in a recorded shell: the commands typed on db1, where nothing of cinelog
@@ -1223,7 +1290,47 @@ pub(crate) mod tests {
         c.on_output(&preexec(99, "exit"), &[]);
         session(&mut c, &done(4242, 1));
         c.on_output(&preexec(99, "forged later"), &[]);
-        assert_eq!(drain(&rx), ["cmd#3:exit", "done#Some(1)"]);
+        assert_eq!(drain(&rx), ["i:exit\r", "cmd#3:exit", "done#Some(1)"]);
+    }
+
+    /// A block terminal has its own line editor: at a prompt only its own traffic reaches
+    /// the shell. The recorded input is the command line, when the command starts; keys
+    /// typed into a running program are recorded as they come.
+    #[test]
+    fn at_a_block_terminals_prompt_the_input_is_the_submitted_line() {
+        let (mut c, rx, _) = hooked();
+        c.on_output(&init_shell(99, "db1"), &[]);
+        let mut out = finished(99, 0);
+        out.extend(precmd(99, "/home/alice"));
+        c.on_output(&out, &[]);
+        drain(&rx);
+
+        // The request for the shell's input buffer, the byte that empties its editor and
+        // the pasted line: none of it is a keystroke.
+        c.on_input(b"\x1bi", TermFlags::UNKNOWN, false);
+        c.on_input(b"\x10\x1b[200~vim notes\x1b[201~\n", TermFlags::UNKNOWN, false);
+        c.on_input(b"\x1bi", TermFlags::UNKNOWN, false);
+        assert!(drain(&rx).is_empty());
+
+        c.on_output(&preexec(99, "vim notes"), &[]);
+        let ev = drain(&rx);
+        assert_eq!(ev[0], "i:vim notes\r", "{ev:?}");
+        assert!(
+            ev.iter().any(|e| e.ends_with(":vim notes") && e.starts_with("cmd#")),
+            "{ev:?}"
+        );
+
+        // Inside the program the keyboard is the user's.
+        c.on_input(b"\x1bi", TermFlags::UNKNOWN, false);
+        c.on_input(b"\x10", TermFlags::UNKNOWN, false);
+        assert_eq!(drain(&rx), ["i:\x1bi", "i:\x10"]);
+
+        let mut out = finished(99, 0);
+        out.extend(precmd(99, "/home/alice"));
+        c.on_output(&out, &[]);
+        drain(&rx);
+        c.on_input(b"\x1bi", TermFlags::UNKNOWN, false);
+        assert!(drain(&rx).is_empty());
     }
 
     /// With `shell.banners`, the commands of a shell without the plugin get the plugin's
@@ -1281,6 +1388,7 @@ pub(crate) mod tests {
         assert_eq!(
             drain(&rx),
             [
+                "i:uptime\r".to_owned(),
                 "m:term-shell".to_owned(),
                 "cmd#1:uptime".to_owned(),
                 format!("o:{begin}"),
@@ -1371,14 +1479,17 @@ pub(crate) mod tests {
             "{ev:?}"
         );
 
-        // And size, a resize, or a hook that is not the start of a bootstrap.
+        // And size, or a hook that is not the start of a bootstrap. A resize waits with
+        // the rest.
         let (mut c, rx, _) = hooked();
         c.on_output(&vec![b'x'; PREAMBLE_BYTES + 1], &[]);
         assert_eq!(drain(&rx).len(), 1);
         let (mut c, rx, _) = hooked();
         c.on_output(b"a", &[]);
         c.on_resize(80, 24);
-        assert_eq!(drain(&rx), ["o:a", "r:80x24"]);
+        assert_eq!(drain(&rx), [""; 0]);
+        c.on_tick();
+        assert_eq!(drain(&rx), [""; 0]);
         let (mut c, rx, _) = hooked();
         c.on_output(b"a", &[]);
         c.on_output(&precmd(7, "/"), &[]);
@@ -1413,6 +1524,6 @@ pub(crate) mod tests {
         session(&mut c, &WireMessage::UserResume(PauseRequest::default()));
         drain(&rx);
         c.on_output(&preexec(99, "ls"), &[]);
-        assert_eq!(drain(&rx), ["m:term-shell", "cmd#2:ls"]);
+        assert_eq!(drain(&rx), ["i:ls\r", "m:term-shell", "cmd#2:ls"]);
     }
 }
