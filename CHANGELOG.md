@@ -2,7 +2,7 @@
 
 What changed in each release of cinelog. The GitHub release of a version shows its section, followed by the list of commits.
 
-## Unreleased
+## 1.3.2 — 2026-12-29
 
 Cleaner keystrokes from block terminals, and links that open the live view.
 
